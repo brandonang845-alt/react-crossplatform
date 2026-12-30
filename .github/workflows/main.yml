@@ -53,6 +53,29 @@ jobs:
         run: |
           DEPS_DIR="$RUNNER_TEMP/rcx-deps"
           git clone --depth 1 https://github.com/facebook/hermes.git "$DEPS_DIR/hermes"
+
+          # Download fbjni 0.8.1 AAR (NDK 28) and create a CMake config package
+          FBJNI_DIR="$RUNNER_TEMP/fbjni"
+          mkdir -p "$FBJNI_DIR"
+          curl -fsSL \
+            "https://repo1.maven.org/maven2/com/facebook/fbjni/fbjni/0.8.1/fbjni-0.8.1.aar" \
+            -o "$FBJNI_DIR/fbjni.aar"
+          unzip -q -o "$FBJNI_DIR/fbjni.aar" -d "$FBJNI_DIR/extracted"
+
+          FBJNI_SO=$(find "$FBJNI_DIR/extracted" -path "*arm64-v8a*" -name "libfbjni.so" | head -n 1)
+          FBJNI_INC=$(find "$FBJNI_DIR/extracted" -type d -path "*prefab*/include" | head -n 1)
+          test -n "$FBJNI_SO" && test -n "$FBJNI_INC"
+
+          cat > "$FBJNI_DIR/fbjniConfig.cmake" <<EOF
+          if(NOT TARGET fbjni::fbjni)
+            add_library(fbjni::fbjni SHARED IMPORTED)
+            set_target_properties(fbjni::fbjni PROPERTIES
+              IMPORTED_LOCATION "${FBJNI_SO}"
+              INTERFACE_INCLUDE_DIRECTORIES "${FBJNI_INC}"
+            )
+          endif()
+          EOF
+
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           cmake -S "$DEPS_DIR/hermes" -B "$RUNNER_TEMP/hermes-build" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
@@ -61,6 +84,7 @@ jobs:
             -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release \
             -DHERMES_IS_ANDROID=ON \
+            -Dfbjni_DIR="$FBJNI_DIR" \
             -DHERMES_ENABLE_EH_RTTI=ON \
             -DHERMES_ENABLE_DEBUGGER=OFF \
             -DHERMES_BUILD_APPLE_FRAMEWORK=OFF \
@@ -70,6 +94,7 @@ jobs:
           LIB=$(find "$RUNNER_TEMP/hermes-build" -name "libhermesvm.so" | head -n 1)
           test -n "$LIB"
           cp "$LIB" "$DEPS_DIR/hermes-libs/arm64-v8a/libhermesvm.so"
+          cp "$FBJNI_SO" "$DEPS_DIR/hermes-libs/arm64-v8a/libfbjni.so"
 
       - run: npm ci
 
