@@ -1,0 +1,48 @@
+name: Build Android (Example)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    env:
+      RCX_YOGA_DIR: ${{ vars.RCX_YOGA_DIR }}
+      RCX_HERMES_DIR: ${{ vars.RCX_HERMES_DIR }}
+      RCX_HERMES_LIBS: ${{ vars.RCX_HERMES_LIBS }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        if: env.RCX_YOGA_DIR != '' && env.RCX_HERMES_DIR != '' && env.RCX_HERMES_LIBS != ''
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+        if: env.RCX_YOGA_DIR != '' && env.RCX_HERMES_DIR != '' && env.RCX_HERMES_LIBS != ''
+        with:
+          packages: "platforms;android-35 ndk;28.0.13004108"
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: env.RCX_YOGA_DIR != '' && env.RCX_HERMES_DIR != '' && env.RCX_HERMES_LIBS != ''
+
+      - run: npm ci
+
+      - name: Build Android project from example
+        run: node cli/rcx.mjs build android --project example
+
+      - name: Upload debug APK (if compiled)
+        if: hashFiles('example/dist/android/app/build/outputs/apk/debug/*.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: example-android-apk
+          path: example/dist/android/app/build/outputs/apk/debug/*.apk
