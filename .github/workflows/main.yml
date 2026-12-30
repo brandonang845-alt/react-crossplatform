@@ -10,9 +10,8 @@ jobs:
   build-android:
     runs-on: ubuntu-latest
     env:
-      RCX_YOGA_DIR: ${{ vars.RCX_YOGA_DIR }}
-      RCX_HERMES_DIR: ${{ vars.RCX_HERMES_DIR }}
-      RCX_HERMES_LIBS: ${{ vars.RCX_HERMES_LIBS }}
+      NDK_VERSION: 28.0.13004108
+      DEPS_DIR: ${{ runner.temp }}/rcx-deps
     steps:
       - uses: actions/checkout@v4
 
@@ -22,27 +21,68 @@ jobs:
           cache: npm
 
       - uses: actions/setup-java@v4
-        if: env.RCX_YOGA_DIR != '' && env.RCX_HERMES_DIR != '' && env.RCX_HERMES_LIBS != ''
         with:
           distribution: temurin
           java-version: 17
 
       - uses: android-actions/setup-android@v3
-        if: env.RCX_YOGA_DIR != '' && env.RCX_HERMES_DIR != '' && env.RCX_HERMES_LIBS != ''
         with:
-          packages: "platforms;android-35 ndk;28.0.13004108"
+          packages: "platforms;android-35 ndk;28.0.13004108 cmake;3.22.1"
 
       - uses: gradle/actions/setup-gradle@v4
-        if: env.RCX_YOGA_DIR != '' && env.RCX_HERMES_DIR != '' && env.RCX_HERMES_LIBS != ''
+        with:
+          gradle-version: 8.10.2
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build python3
+
+      - name: Cache Yoga and Hermes
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.DEPS_DIR }}
+          key: rcx-android-deps-ndk${{ env.NDK_VERSION }}-v1
+
+      - name: Fetch Yoga
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$DEPS_DIR"
+          git clone --depth 1 https://github.com/facebook/yoga.git "$DEPS_DIR/yoga"
+
+      - name: Fetch and build Hermes (arm64-v8a)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/facebook/hermes.git "$DEPS_DIR/hermes"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          cmake -S "$DEPS_DIR/hermes" -B "$RUNNER_TEMP/hermes-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-33 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHERMES_IS_ANDROID=ON \
+            -DHERMES_ENABLE_EH_RTTI=ON \
+            -DHERMES_ENABLE_DEBUGGER=OFF \
+            -DHERMES_BUILD_APPLE_FRAMEWORK=OFF \
+            -DBUILD_SHARED_LIBS=ON
+          cmake --build "$RUNNER_TEMP/hermes-build" --target hermesvm -j"$(nproc)"
+          mkdir -p "$DEPS_DIR/hermes-libs/arm64-v8a"
+          LIB=$(find "$RUNNER_TEMP/hermes-build" -name "libhermesvm.so" | head -n 1)
+          test -n "$LIB"
+          cp "$LIB" "$DEPS_DIR/hermes-libs/arm64-v8a/libhermesvm.so"
 
       - run: npm ci
 
-      - name: Build Android project from example
+      - name: Build Android APK from example
+        env:
+          RCX_YOGA_DIR: ${{ env.DEPS_DIR }}/yoga
+          RCX_HERMES_DIR: ${{ env.DEPS_DIR }}/hermes
+          RCX_HERMES_LIBS: ${{ env.DEPS_DIR }}/hermes-libs
         run: node cli/rcx.mjs build android --project example
 
-      - name: Upload debug APK (if compiled)
-        if: hashFiles('example/dist/android/app/build/outputs/apk/debug/*.apk') != ''
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: example-android-apk
           path: example/dist/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
