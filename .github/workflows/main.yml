@@ -11,7 +11,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NDK_VERSION: 28.0.13004108
-      DEPS_DIR: ${{ runner.temp }}/rcx-deps
     steps:
       - uses: actions/checkout@v4
 
@@ -40,18 +39,19 @@ jobs:
         id: cache-deps
         uses: actions/cache@v4
         with:
-          path: ${{ env.DEPS_DIR }}
+          path: ${{ runner.temp }}/rcx-deps
           key: rcx-android-deps-ndk${{ env.NDK_VERSION }}-v1
 
       - name: Fetch Yoga
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$DEPS_DIR"
-          git clone --depth 1 https://github.com/facebook/yoga.git "$DEPS_DIR/yoga"
+          mkdir -p "$RUNNER_TEMP/rcx-deps"
+          git clone --depth 1 https://github.com/facebook/yoga.git "$RUNNER_TEMP/rcx-deps/yoga"
 
       - name: Fetch and build Hermes (arm64-v8a)
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
+          DEPS_DIR="$RUNNER_TEMP/rcx-deps"
           git clone --depth 1 https://github.com/facebook/hermes.git "$DEPS_DIR/hermes"
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           cmake -S "$DEPS_DIR/hermes" -B "$RUNNER_TEMP/hermes-build" -G Ninja \
@@ -75,9 +75,9 @@ jobs:
 
       - name: Build Android APK from example
         env:
-          RCX_YOGA_DIR: ${{ env.DEPS_DIR }}/yoga
-          RCX_HERMES_DIR: ${{ env.DEPS_DIR }}/hermes
-          RCX_HERMES_LIBS: ${{ env.DEPS_DIR }}/hermes-libs
+          RCX_YOGA_DIR: ${{ runner.temp }}/rcx-deps/yoga
+          RCX_HERMES_DIR: ${{ runner.temp }}/rcx-deps/hermes
+          RCX_HERMES_LIBS: ${{ runner.temp }}/rcx-deps/hermes-libs
         run: node cli/rcx.mjs build android --project example
 
       - name: Upload debug APK
