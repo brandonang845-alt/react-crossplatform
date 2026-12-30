@@ -296,16 +296,21 @@ jsi::Value DirectBinding::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
 }
 
 std::vector<jsi::PropNameID> DirectBinding::getPropertyNames(jsi::Runtime& rt) {
-  return {
-      jsi::PropNameID::forAscii(rt, "hasDirectInvoke"),
-      jsi::PropNameID::forAscii(rt, "invoke"),
-      jsi::PropNameID::forAscii(rt, "releaseRef"),
-      jsi::PropNameID::forAscii(rt, "createBuffer"),
-      jsi::PropNameID::forAscii(rt, "getBuffer"),
-      jsi::PropNameID::forAscii(rt, "retainBuffer"),
-      jsi::PropNameID::forAscii(rt, "releaseBuffer"),
-      jsi::PropNameID::forAscii(rt, "wrapObject"),
-  };
+  // PropNameID is move-only, so it can't go in a braced initializer list.
+  std::vector<jsi::PropNameID> names;
+  for (const char* name : {
+           "hasDirectInvoke",
+           "invoke",
+           "releaseRef",
+           "createBuffer",
+           "getBuffer",
+           "retainBuffer",
+           "releaseBuffer",
+           "wrapObject",
+       }) {
+    names.push_back(jsi::PropNameID::forAscii(rt, name));
+  }
+  return names;
 }
 
 static std::unique_ptr<jsi::Runtime> makeRuntime() {
