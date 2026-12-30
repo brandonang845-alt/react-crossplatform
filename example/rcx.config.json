@@ -1,0 +1,5 @@
+{
+  "name": "RCX Example",
+  "id": "dev.rcx.example",
+  "entry": "index.jsx"
+}

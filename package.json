@@ -1,0 +1,48 @@
+{
+  "name": "react-crossplatform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./jsx-runtime": {
+      "types": "./src/jsx-runtime.d.ts",
+      "default": "./src/jsx-runtime.js"
+    }
+  },
+  "scripts": {
+    "build": "node cli/rcx.mjs build --project example"
+  },
+  "dependencies": {
+    "@babel/core": "^7.28.0",
+    "@babel/parser": "^7.28.0",
+    "@babel/plugin-transform-async-generator-functions": "^7.27.0",
+    "@babel/plugin-transform-async-to-generator": "^7.27.0",
+    "@babel/plugin-transform-block-scoping": "^7.27.0",
+    "@babel/plugin-transform-class-properties": "^7.29.17",
+    "@babel/plugin-transform-class-static-block": "^7.29.17",
+    "@babel/plugin-transform-classes": "^7.27.0",
+    "@babel/plugin-transform-private-methods": "^7.29.17",
+    "@babel/plugin-transform-private-property-in-object": "^7.29.17",
+    "abort-controller": "^3.0.0",
+    "color-name": "^2.0.0",
+    "core-js": "^3.52.0",
+    "css-tree": "^3.2.1",
+    "lightningcss": "1.33.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-reconciler": "0.34.0",
+    "react-router": "^8.5.5",
+    "rolldown": "1.6.0"
+  },
+  "bin": {
+    "rcx": "cli/rcx.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}
