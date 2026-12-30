@@ -51,10 +51,26 @@ jobs:
       - name: Fetch and build Hermes (arm64-v8a)
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           DEPS_DIR="$RUNNER_TEMP/rcx-deps"
           git clone --depth 1 https://github.com/facebook/hermes.git "$DEPS_DIR/hermes"
 
-          # Download fbjni 0.8.1 AAR (NDK 28) and create a CMake config package
+          # 1. Build native host compiler(s) for ubuntu-latest (x86_64)
+          HOST_BUILD="$RUNNER_TEMP/hermes-host-build"
+          cmake -S "$DEPS_DIR/hermes" -B "$HOST_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$HOST_BUILD" --target hermesc -j"$(nproc)"
+          if [ -f "$HOST_BUILD/ImportHostCompilers.cmake" ]; then
+            cmake --build "$HOST_BUILD" --target shermes -j"$(nproc)"
+            HOST_IMPORT_FLAG="-DIMPORT_HOST_COMPILERS=$HOST_BUILD/ImportHostCompilers.cmake"
+          elif [ -f "$HOST_BUILD/ImportHermesc.cmake" ]; then
+            HOST_IMPORT_FLAG="-DIMPORT_HERMESC=$HOST_BUILD/ImportHermesc.cmake"
+          else
+            echo "Could not find ImportHostCompilers.cmake or ImportHermesc.cmake in $HOST_BUILD"
+            exit 1
+          fi
+
+          # 2. Download fbjni 0.8.1 AAR (NDK 28) and create a CMake config package
           FBJNI_DIR="$RUNNER_TEMP/fbjni"
           mkdir -p "$FBJNI_DIR"
           curl -fsSL \
@@ -76,6 +92,7 @@ jobs:
           endif()
           EOF
 
+          # 3. Cross-compile libhermesvm.so for Android arm64-v8a using host compiler(s)
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           cmake -S "$DEPS_DIR/hermes" -B "$RUNNER_TEMP/hermes-build" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
@@ -88,14 +105,16 @@ jobs:
             -DHERMES_ENABLE_EH_RTTI=ON \
             -DHERMES_ENABLE_DEBUGGER=OFF \
             -DHERMES_BUILD_APPLE_FRAMEWORK=OFF \
-            -DBUILD_SHARED_LIBS=ON
+            -DBUILD_SHARED_LIBS=ON \
+            "$HOST_IMPORT_FLAG"
           cmake --build "$RUNNER_TEMP/hermes-build" --target hermesvm -j"$(nproc)"
+
           mkdir -p "$DEPS_DIR/hermes-libs/arm64-v8a"
           LIB=$(find "$RUNNER_TEMP/hermes-build" -name "libhermesvm.so" | head -n 1)
           test -n "$LIB"
           cp "$LIB" "$DEPS_DIR/hermes-libs/arm64-v8a/libhermesvm.so"
           cp "$FBJNI_SO" "$DEPS_DIR/hermes-libs/arm64-v8a/libfbjni.so"
-
+          
       - run: npm ci
 
       - name: Build Android APK from example
