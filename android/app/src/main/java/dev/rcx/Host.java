@@ -111,7 +111,7 @@ public class Host {
   }
 
   private void emit(int id, String name, String json) {
-    if (!applying) nativeEvent(handle, id, name.getBytes(StandardCharsets.UTF_8), json.getBytes(StandardCharsets.UTF_8));
+    if (!applying && handle != 0) nativeEvent(handle, id, name.getBytes(StandardCharsets.UTF_8), json.getBytes(StandardCharsets.UTF_8));
   }
 
   private void reply(boolean onBackground, int call, String replies) {
@@ -156,7 +156,13 @@ public class Host {
   }
 
   void delay(boolean onBackground, int timer, double ms) {
-    (onBackground ? background : main).postDelayed(() -> nativeFire(handle, onBackground, timer), (long) ms);
+    (onBackground ? background : main).postDelayed(() -> fire(onBackground, timer), (long) ms);
+  }
+
+  private void fire(boolean onBackground, int timer) {
+    // The background thread can get here before nativeStart has returned.
+    if (handle == 0) (onBackground ? background : main).post(() -> fire(onBackground, timer));
+    else nativeFire(handle, onBackground, timer);
   }
 
   void create(int id, byte[] type) {
@@ -215,6 +221,11 @@ public class Host {
   }
 
   private void scrolled(int id) {
+    // The first layout runs inside nativeStart, before handle is set. Try again once it returns.
+    if (handle == 0) {
+      main.post(() -> scrolled(id));
+      return;
+    }
     View view = views.get(id);
     if (view == null || !scrollers.contains(id)) return;
     float width = view.getLayoutParams().width / density;

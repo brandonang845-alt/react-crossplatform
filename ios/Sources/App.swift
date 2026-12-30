@@ -350,7 +350,10 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     view.frame = rect
     if let scroll = view as? UIScrollView {
       scroll.contentSize = CGSize(width: max(rect.width, contentSize.width), height: max(rect.height, contentSize.height))
-      if resized { scrollViewDidScroll(scroll) }
+      // Deferred so that on first layout the event is queued after background.js has been scheduled.
+      if resized {
+        DispatchQueue.main.async { [weak self] in self?.scrollViewDidScroll(scroll) }
+      }
     }
   }
 
