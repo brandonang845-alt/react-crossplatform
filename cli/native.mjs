@@ -84,10 +84,23 @@ android {
     applicationId '${config.id}'
     minSdk 33
     targetSdk 35
+    versionCode((System.getenv('RCX_VERSION_CODE') ?: '${Number(config.versionCode) || 1}').toInteger())
+    versionName '${String(config.version ?? '1.0').replace(/[^\w.+-]/g, '')}'
     ndk { abiFilters 'arm64-v8a' }
     externalNativeBuild {
       cmake {
         arguments "-DANDROID_STL=c++_shared", "-DYOGA_DIR=\${findProperty('yogaDir')}", "-DHERMES_DIR=\${findProperty('hermesDir')}", "-DHERMES_LIBS=\${findProperty('hermesLibs')}"
+      }
+    }
+  }
+  signingConfigs {
+    debug {
+      def keystore = System.getenv('RCX_KEYSTORE')
+      if (keystore) {
+        storeFile file(keystore)
+        storePassword System.getenv('RCX_KEYSTORE_PASSWORD')
+        keyAlias System.getenv('RCX_KEY_ALIAS')
+        keyPassword System.getenv('RCX_KEYSTORE_PASSWORD')
       }
     }
   }

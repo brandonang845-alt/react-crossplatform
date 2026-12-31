@@ -437,7 +437,6 @@ void App::call(bool background, const char* name, const std::function<void(jsi::
     runtime->drainMicrotasks();
   } catch (const jsi::JSIException& error) {
     platform_.log(error.what());
-    throw;
   }
 }
 

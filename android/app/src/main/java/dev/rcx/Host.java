@@ -129,7 +129,11 @@ public class Host {
       main.post(() -> {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(payload));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
+        try {
+          context.startActivity(intent);
+        } catch (RuntimeException error) {
+          android.util.Log.w("rcx", "cannot open " + payload, error);
+        }
       });
       return "[[0,null]]".getBytes(StandardCharsets.UTF_8);
     }
