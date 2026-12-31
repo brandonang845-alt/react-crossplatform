@@ -124,6 +124,18 @@ struct IOS : rcx::Platform {
   _platform->app->start(main.UTF8String, background.UTF8String, size.width, size.height);
 }
 
+- (void)loadStylesheet:(NSString *)css {
+  _platform->app->loadStylesheet(css.UTF8String);
+}
+
+- (void)setDarkMode:(BOOL)dark {
+  _platform->app->setDarkMode(dark);
+}
+
+- (void)setNodeState:(int)ident state:(uint8_t)state {
+  _platform->app->setNodeState(ident, state);
+}
+
 - (void)resize:(CGSize)size {
   _platform->app->resize(size.width, size.height);
 }

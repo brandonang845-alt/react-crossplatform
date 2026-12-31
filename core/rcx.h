@@ -7,9 +7,11 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <jsi/jsi.h>
 #include <yoga/Yoga.h>
+#include "css_engine.hpp"
 
 namespace rcx {
 
@@ -85,7 +87,7 @@ class DirectBinding : public facebook::jsi::HostObject {
   bool background_;
 };
 
-class NativeObject : public facebook::jsi::HostObject {
+class NativeObject : public facebook::jsi::HostObject, public std::enable_shared_from_this<NativeObject> {
  public:
   NativeObject(Platform& platform, bool background, std::string module, std::string id, std::vector<std::string> methods);
   ~NativeObject() override;
@@ -111,6 +113,11 @@ struct Node {
   YGNodeRef yoga;
   Node* parent = nullptr;
   std::vector<Node*> children;
+  std::string elementId;
+  std::vector<std::string> classes;
+  std::unordered_map<std::string, std::string> attributes;
+  std::string containerName;
+  uint8_t state = css::StateNone;
   bool flex = false;
   float grow = 0;
   float shrink = 1;
@@ -124,6 +131,9 @@ class App {
   ~App();
   void start(std::string mainCode, std::string backgroundCode, float width, float height);
   void resize(float width, float height);
+  void loadStylesheet(const std::string& css);
+  void setDarkMode(bool dark);
+  void setNodeState(int id, uint8_t state);
   void event(int id, std::string name, std::string json);
   void fire(bool background, int timer);
   void reply(bool background, int call, const std::string& replies);
@@ -141,6 +151,9 @@ class App {
   void apply(const std::string& json, bool background);
   void create(int id, const std::string& type);
   void style(Node& node, facebook::jsi::Runtime& runtime, facebook::jsi::Object& props);
+  void restyle(Node& node);
+  void restyleSubtree(Node& node);
+  void restyleAll();
   void detach(Node& child);
   void destroy(Node& node);
   void layout();
@@ -158,6 +171,8 @@ class App {
   bool handedOver_ = false;
   float width_ = 0;
   float height_ = 0;
+  bool darkMode_ = false;
+  css::Stylesheet stylesheet_ = css::parseStylesheet("");
 };
 
 }

@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface RCXBridge : NSObject
 - (instancetype)initWithViews:(id<RCXViews>)views;
 - (void)start:(NSString *)main background:(NSString *)background size:(CGSize)size;
+- (void)loadStylesheet:(NSString *)css;
+- (void)setDarkMode:(BOOL)dark;
+- (void)setNodeState:(int)ident state:(uint8_t)state;
 - (void)resize:(CGSize)size;
 - (void)reply:(BOOL)background call:(int)call replies:(NSString *)replies;
 - (void)event:(int)ident name:(NSString *)name json:(NSString *)json;

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import Reconciler from 'react-reconciler'
 import { DefaultEventPriority, LegacyRoot, NoEventPriority } from 'react-reconciler/constants'
-import { resolve } from '../styles.js'
+import { flushPendingStylesheets, normalizeInlineStyle } from '../styles.js'
 
 const CREATE = 0
 const UPDATE = 1
@@ -63,8 +63,11 @@ function encode(props) {
     importantForAccessibility
   } = props
   const resolvedText = text !== undefined ? text : href !== undefined && props.children !== undefined ? extractText(props.children) : undefined
+  flushPendingStylesheets()
   return {
-    ...resolve(props.className, props.style),
+    id: props.id,
+    className: props.className,
+    ...normalizeInlineStyle(props.style),
     text: resolvedText,
     runs,
     href,
@@ -99,7 +102,7 @@ const context = {}
 
 const reconciler = Reconciler({
   rendererPackageName: 'react-crossplatform',
-  rendererVersion: '0.1.0',
+  rendererVersion: '1.0.0',
   supportsMutation: true,
   supportsPersistence: false,
   supportsHydration: false,

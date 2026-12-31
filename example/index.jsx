@@ -4,6 +4,10 @@ import './app.css'
 import logo from './logo.png'
 import { Badge } from './Badge'
 import Device from './modules/device'
+import { Chat } from './Chat'
+import { Checks } from './Checks'
+import { Social, Pos, Search } from './Lab'
+import { Network } from './Network'
 import { Routes, Route, useNavigate } from 'react-router'
 
 <web-import>
@@ -12,6 +16,9 @@ import { HashRouter as Router } from 'react-router'
 <native-import>
 import { MemoryRouter as Router } from 'react-router'
 </native-import>
+<ssr-import>
+import { MemoryRouter as Router } from 'react-router'
+</ssr-import>
 
 <web-only>
 const hint = 'Press Enter or click Add'
@@ -70,6 +77,12 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/about" element={<About />} />
+        <Route path="/chat" element={<Chat />} />
+        <Route path="/checks" element={<Checks />} />
+        <Route path="/social" element={<Social />} />
+        <Route path="/pos" element={<Pos />} />
+        <Route path="/search" element={<Search />} />
+        <Route path="/network" element={<Network />} />
       </Routes>
     </Router>
   )
@@ -104,6 +117,12 @@ function Home() {
         <text className="label">You only see this on native</text>
       </native-only>
       <text href="/about">About this app</text>
+      <text href="/chat">Chat test</text>
+      <text href="/checks">Self checks</text>
+      <text href="/social">Social test</text>
+      <text href="/pos">POS test</text>
+      <text href="/search">Search test</text>
+      <text href="/network">Network test</text>
       <view className="row">
         <textbox className="input" value={draft} onChange={setDraft} placeholder="New task" />
         <button onPress={add}>Add</button>

@@ -1,4 +1,4 @@
-.screen { display: flex; flex-direction: column; height: 100%; padding: 48px 16px 16px; gap: 12px; background-color: #ffffff; }
+.screen { display: flex; flex-direction: column; height: 100%; padding: 16px; gap: 12px; background-color: #ffffff; }
 .title { font-size: 28px; font-weight: bold; color: #111111; }
 .row { display: flex; align-items: center; gap: 8px; }
 .input { flex: 1; padding: 8px; border: 1px solid #cccccc; border-radius: 8px; }
@@ -9,3 +9,5 @@
 .subtitle { font-size: 20px; font-weight: bold; color: #111111; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 .frame { width: 100%; height: 160px; border: 1px solid #cccccc; }
+.bubble { padding: 10px; border-radius: 12px; background-color: #eeeeee; color: #111111; }
+.mine { background-color: #dbeafe; }

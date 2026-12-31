@@ -281,6 +281,18 @@ JNIEXPORT jlong JNICALL Java_dev_rcx_Host_nativeStart(JNIEnv* e, jobject self, j
   return reinterpret_cast<jlong>(android);
 }
 
+JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeLoadStyles(JNIEnv* e, jobject, jlong handle, jbyteArray css) {
+  reinterpret_cast<Android*>(handle)->app->loadStylesheet(utf8(e, css));
+}
+
+JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeSetDarkMode(JNIEnv*, jobject, jlong handle, jboolean dark) {
+  reinterpret_cast<Android*>(handle)->app->setDarkMode(dark == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeSetNodeState(JNIEnv*, jobject, jlong handle, jint id, jint state) {
+  reinterpret_cast<Android*>(handle)->app->setNodeState(static_cast<int>(id), static_cast<uint8_t>(state));
+}
+
 JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeRun(JNIEnv*, jobject, jlong task) {
   auto* boxed = reinterpret_cast<std::function<void()>*>(task);
   (*boxed)();

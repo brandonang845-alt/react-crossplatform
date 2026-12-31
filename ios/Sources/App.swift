@@ -24,19 +24,36 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     return modules
   }()
   private var started = false
+  private let root = UIView()
   private var scrollers: Set<Int32> = []
   private var disabled: Set<Int32> = []
   private var sources: [Int32: String] = [:]
   private let images = NSCache<NSString, UIImage>()
 
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .white
+    root.clipsToBounds = true
+    root.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(root)
+    NSLayoutConstraint.activate([
+      root.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      root.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      root.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+      root.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+    ])
+  }
+
+  override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    if started { return bridge.resize(view.bounds.size) }
+    if root.bounds.isEmpty { return }
+    if started { return bridge.resize(root.bounds.size) }
     started = true
-    view.backgroundColor = .white
-    views[0] = view
+    views[0] = root
     _ = modules
-    bridge.start(bundle("main"), background: bundle("background"), size: view.bounds.size)
+    bridge.start(bundle("main"), background: bundle("background"), size: root.bounds.size)
   }
 
   private func bundle(_ name: String) -> String {
@@ -184,6 +201,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
         parent.insertSubview(area, at: idx)
       }
       views[ident] = area
+      return update(ident, props: json)
     } else if !wantsMultiline, view is UITextView {
       let field = UITextField(frame: view.frame)
       field.addAction(UIAction { [weak self, weak field] _ in
@@ -195,6 +213,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
         parent.insertSubview(field, at: idx)
       }
       views[ident] = field
+      return update(ident, props: json)
     }
     if let field = views[ident] as? UITextField {
       let next = read("value") as? String ?? ""

@@ -95,8 +95,8 @@ async function bundleTarget(entry, modules, target, output) {
       !web && !ssr && nativeEntry(entry),
       ssr && ssrEntry(entry),
       nativeSpecs(modules),
-      platformBlocks(ssr ? 'web' : target),
-      css(ssr ? 'web' : target),
+      platformBlocks(target),
+      css(target),
       !web && !ssr && hermes
     ].filter(Boolean)
   })

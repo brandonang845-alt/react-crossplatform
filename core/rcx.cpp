@@ -1,6 +1,9 @@
 #include "rcx.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <deque>
 #include <hermes/hermes.h>
 
 namespace jsi = facebook::jsi;
@@ -116,8 +119,8 @@ jsi::Value NativeObject::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
         rt,
         name,
         0,
-        [this](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
-          release();
+        [self = shared_from_this()](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+          self->release();
           return jsi::Value::undefined();
         });
   }
@@ -125,13 +128,13 @@ jsi::Value NativeObject::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
       rt,
       name,
       0,
-      [this, prop](jsi::Runtime& runtime, const jsi::Value&, const jsi::Value* args, size_t count) {
+      [self = shared_from_this(), prop](jsi::Runtime& runtime, const jsi::Value&, const jsi::Value* args, size_t count) {
         std::vector<Value> nativeArgs;
         nativeArgs.reserve(count);
         for (size_t i = 0; i < count; i++) {
           nativeArgs.push_back(toRcxValue(runtime, args[i]));
         }
-        Value result = platform_.callRef(background_, module_, id_, prop, nativeArgs);
+        Value result = self->platform_.callRef(self->background_, self->module_, self->id_, prop, nativeArgs);
         return fromRcxValue(runtime, result);
       });
 }
@@ -157,6 +160,56 @@ static YGSize measureNode(YGNodeConstRef yoga, float width, YGMeasureMode widthM
   if (widthMode == YGMeasureModeAtMost) size.width = std::min(size.width, width);
   if (heightMode == YGMeasureModeExactly) size.height = height;
   return {size.width, size.height};
+}
+
+static const css::ElementInfo* buildLineage(const Node& target, std::deque<css::ElementInfo>& arena) {
+  std::vector<const Node*> lineage;
+  for (const Node* cur = &target; cur != nullptr; cur = cur->parent) lineage.push_back(cur);
+
+  auto makeInfo = [&arena](const Node* n, const css::ElementInfo* parent) -> css::ElementInfo& {
+    css::ElementInfo info;
+    info.tag = n->type;
+    info.id = n->elementId;
+    info.classes = n->classes;
+    info.attributes = n->attributes;
+    info.containerName = n->containerName;
+    float cw = YGNodeLayoutGetWidth(n->yoga);
+    float ch = YGNodeLayoutGetHeight(n->yoga);
+    if (std::isfinite(cw) && cw >= 0) info.containerWidth = cw;
+    if (std::isfinite(ch) && ch >= 0) info.containerHeight = ch;
+    info.isEmpty = n->children.empty();
+    info.state = n->state;
+    info.parent = parent;
+    arena.push_back(std::move(info));
+    return arena.back();
+  };
+
+  const css::ElementInfo* parentInfo = nullptr;
+  for (auto it = lineage.rbegin(); it != lineage.rend(); ++it) {
+    const Node* nptr = *it;
+    css::ElementInfo* levelInfo = nullptr;
+    if (nptr->parent) {
+      const auto& kids = nptr->parent->children;
+      std::unordered_map<std::string, int> typeCounts;
+      for (const Node* s : kids) ++typeCounts[css::toLower(s->type)];
+      css::ElementInfo* prev = nullptr;
+      int index = 0;
+      for (const Node* s : kids) {
+        ++index;
+        css::ElementInfo& info = makeInfo(s, parentInfo);
+        info.siblingIndex = index;
+        info.siblingCount = static_cast<int>(kids.size());
+        info.siblingsOfType = typeCounts[css::toLower(s->type)];
+        info.prevSibling = prev;
+        if (prev) prev->hasNextSibling = true;
+        prev = &info;
+        if (s == nptr) levelInfo = &info;
+      }
+    }
+    if (!levelInfo) levelInfo = &makeInfo(nptr, parentInfo);
+    parentInfo = levelInfo;
+  }
+  return parentInfo;
 }
 
 App::App(Platform& platform) : platform_(platform) {
@@ -296,7 +349,6 @@ jsi::Value DirectBinding::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
 }
 
 std::vector<jsi::PropNameID> DirectBinding::getPropertyNames(jsi::Runtime& rt) {
-  // PropNameID is move-only, so it can't go in a braced initializer list.
   std::vector<jsi::PropNameID> names;
   for (const char* name : {
            "hasDirectInvoke",
@@ -352,6 +404,111 @@ void App::install(jsi::Runtime& runtime, bool background) {
   define("__rcxOpenUrl", 1, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t) {
     platform_.invoke(false, 0, "$system", "openUrl", args[0].toString(rt).utf8(rt));
     return jsi::Value::undefined();
+  });
+  define("__rcxLoadStylesheet", 1, [this, background](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t) {
+    std::string css = args[0].toString(rt).utf8(rt);
+    if (background) {
+      platform_.postMain([this, css] { loadStylesheet(css); });
+    } else {
+      loadStylesheet(css);
+    }
+    return jsi::Value::undefined();
+  });
+  define("__rcxSetDarkMode", 1, [this, background](jsi::Runtime&, const jsi::Value&, const jsi::Value* args, size_t count) {
+    bool dark = count > 0 && args[0].isBool() && args[0].getBool();
+    if (background) {
+      platform_.postMain([this, dark] { setDarkMode(dark); });
+    } else {
+      setDarkMode(dark);
+    }
+    return jsi::Value::undefined();
+  });
+  define("__rcxSetNodeState", 2, [this, background](jsi::Runtime&, const jsi::Value&, const jsi::Value* args, size_t count) {
+    if (count >= 2 && args[0].isNumber() && args[1].isNumber()) {
+      int id = static_cast<int>(args[0].getNumber());
+      uint8_t state = static_cast<uint8_t>(args[1].getNumber());
+      if (background) {
+        platform_.postMain([this, id, state] { setNodeState(id, state); });
+      } else {
+        setNodeState(id, state);
+      }
+    }
+    return jsi::Value::undefined();
+  });
+  define("__rcxResolveStyle", 3, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+    std::string className = (count > 0 && args[0].isString()) ? args[0].asString(rt).utf8(rt) : "";
+    std::string tag = (count > 1 && args[1].isString()) ? args[1].asString(rt).utf8(rt) : "";
+    int nodeId = (count > 2 && args[2].isNumber()) ? static_cast<int>(args[2].getNumber()) : -1;
+    css::Viewport vp{width_, height_, darkMode_};
+    std::unordered_map<std::string, css::CssValue> resolved;
+    auto nodeIt = (nodeId >= 0) ? nodes_.find(nodeId) : nodes_.end();
+    if (nodeIt != nodes_.end()) {
+      std::deque<css::ElementInfo> arena;
+      const css::ElementInfo* targetInfo = buildLineage(*nodeIt->second, arena);
+      if (targetInfo) resolved = css::resolve(stylesheet_, *targetInfo, vp);
+    } else {
+      css::ElementInfo el;
+      el.tag = tag;
+      el.classes = css::splitClassNames(className);
+      resolved = css::resolve(stylesheet_, el, vp);
+    }
+    jsi::Object out(rt);
+    for (const auto& [k, v] : resolved) {
+      if (v.isNumber()) out.setProperty(rt, k.c_str(), v.number);
+      else if (v.isString()) out.setProperty(rt, k.c_str(), jsi::String::createFromUtf8(rt, v.raw));
+    }
+    return out;
+  });
+  define("__rcxResolvePseudoStyle", 2, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+    jsi::Object out(rt);
+    if (count < 2 || !args[0].isNumber() || !args[1].isString()) return out;
+    int nodeId = static_cast<int>(args[0].getNumber());
+    std::string which = css::toLower(args[1].asString(rt).utf8(rt));
+    while (!which.empty() && which.front() == ':') which.erase(which.begin());
+    css::PseudoElement pe = (which == "before") ? css::PseudoElement::Before
+                          : (which == "after") ? css::PseudoElement::After
+                          : (!which.empty() ? css::PseudoElement::Other : css::PseudoElement::None);
+    if (pe == css::PseudoElement::None) return out;
+    auto nodeIt = nodes_.find(nodeId);
+    if (nodeIt == nodes_.end()) return out;
+    std::deque<css::ElementInfo> arena;
+    const css::ElementInfo* targetInfo = buildLineage(*nodeIt->second, arena);
+    if (targetInfo) {
+      css::Viewport vp{width_, height_, darkMode_};
+      auto resolved = css::resolvePseudo(stylesheet_, *targetInfo, pe, vp, pe == css::PseudoElement::Other ? which : std::string());
+      for (const auto& [k, v] : resolved) {
+        if (v.isNumber()) out.setProperty(rt, k.c_str(), v.number);
+        else if (v.isString()) out.setProperty(rt, k.c_str(), jsi::String::createFromUtf8(rt, v.raw));
+      }
+    }
+    return out;
+  });
+  define("__rcxSampleKeyframe", 3, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+    jsi::Object out(rt);
+    if (count < 2 || !args[0].isString() || !args[1].isNumber()) return out;
+    std::string name = args[0].asString(rt).utf8(rt);
+    float progress = static_cast<float>(args[1].getNumber());
+    std::string easing = (count >= 3 && args[2].isString()) ? args[2].asString(rt).utf8(rt) : "linear";
+    css::Viewport vp{width_, height_, darkMode_};
+    auto sampled = css::sampleKeyframes(stylesheet_, name, progress, stylesheet_.rootFontSize, vp, easing);
+    for (const auto& [k, v] : sampled) {
+      if (v.isNumber()) out.setProperty(rt, k.c_str(), v.number);
+      else if (v.isString()) out.setProperty(rt, k.c_str(), jsi::String::createFromUtf8(rt, v.raw));
+    }
+    return out;
+  });
+  define("__rcxGetFontFaces", 0, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+    jsi::Array arr(rt, stylesheet_.fontFaces.size());
+    for (size_t i = 0; i < stylesheet_.fontFaces.size(); ++i) {
+      const auto& ff = stylesheet_.fontFaces[i];
+      jsi::Object obj(rt);
+      obj.setProperty(rt, "fontFamily", jsi::String::createFromUtf8(rt, ff.fontFamily));
+      obj.setProperty(rt, "src", jsi::String::createFromUtf8(rt, ff.src));
+      obj.setProperty(rt, "fontWeight", jsi::String::createFromUtf8(rt, ff.fontWeight));
+      obj.setProperty(rt, "fontStyle", jsi::String::createFromUtf8(rt, ff.fontStyle));
+      arr.setValueAtIndex(rt, i, obj);
+    }
+    return arr;
   });
   define("__rcxCreateBuffer", 1, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t) {
     size_t length = static_cast<size_t>(std::max(0.0, args[0].asNumber()));
@@ -425,6 +582,7 @@ void App::start(std::string mainCode, std::string backgroundCode, float width, f
 void App::resize(float width, float height) {
   width_ = width;
   height_ = height;
+  restyleAll();
   layout();
 }
 
@@ -435,7 +593,7 @@ void App::call(bool background, const char* name, const std::function<void(jsi::
     auto fn = runtime->global().getPropertyAsFunction(*runtime, name);
     invoke(*runtime, fn);
     runtime->drainMicrotasks();
-  } catch (const jsi::JSIException& error) {
+  } catch (const std::exception& error) {
     platform_.log(error.what());
   }
 }
@@ -547,9 +705,8 @@ void App::apply(const std::string& json, bool background) {
       handedOver_ = true;
     }
     layout();
-  } catch (const jsi::JSIException& error) {
+  } catch (const std::exception& error) {
     platform_.log(error.what());
-    throw;
   }
 }
 
@@ -565,10 +722,19 @@ static bool named(const std::string& value, const char* (*name)(E), E& out) {
   }
 }
 
+static bool parsePercent(const std::string& word, float& out) {
+  if (word.size() < 2 || word.back() != '%') return false;
+  const char* begin = word.c_str();
+  char* end = nullptr;
+  float parsed = std::strtof(begin, &end);
+  if (end != begin + word.size() - 1 || !std::isfinite(parsed)) return false;
+  out = parsed;
+  return true;
+}
+
 static bool declare(Node& node, const std::string& key, const std::string& word, bool isNumber, float number) {
   YGNodeRef n = node.yoga;
-  bool percent = !word.empty() && word.back() == '%';
-  if (percent) number = std::stof(word);
+  bool percent = parsePercent(word, number);
   bool length = isNumber || percent;
 
   auto size = [&](const char* name, auto points, auto relative) {
@@ -642,6 +808,65 @@ static bool declare(Node& node, const std::string& key, const std::string& word,
   return true;
 }
 
+void App::restyle(Node& node) {
+  if (!main_ || node.props.empty()) return;
+  jsi::Runtime& rt = *main_;
+  try {
+    auto json = rt.global().getPropertyAsObject(rt, "JSON");
+    auto parse = json.getPropertyAsFunction(rt, "parse");
+    auto stringify = json.getPropertyAsFunction(rt, "stringify");
+    auto object = parse.call(rt, jsi::String::createFromUtf8(rt, node.props)).asObject(rt);
+    style(node, rt, object);
+    platform_.update(node.id, stringify.call(rt, object).asString(rt).utf8(rt));
+    if (YGNodeHasMeasureFunc(node.yoga)) YGNodeMarkDirty(node.yoga);
+  } catch (const std::exception& error) {
+    platform_.log(std::string("restyle failed: ") + error.what());
+  }
+}
+
+void App::restyleSubtree(Node& node) {
+  restyle(node);
+  for (Node* child : node.children) restyleSubtree(*child);
+}
+
+void App::restyleAll() {
+  auto root = nodes_.find(0);
+  if (root != nodes_.end()) restyleSubtree(*root->second);
+}
+
+void App::loadStylesheet(const std::string& css) {
+  css::appendStylesheet(stylesheet_, css);
+  if (!nodes_.empty()) {
+    restyleAll();
+    layout();
+  }
+}
+
+void App::setDarkMode(bool dark) {
+  darkMode_ = dark;
+  restyleAll();
+  layout();
+}
+
+void App::setNodeState(int id, uint8_t state) {
+  auto it = nodes_.find(id);
+  if (it == nodes_.end()) return;
+  if (it->second->state == state) return;
+  Node& target = *it->second;
+  target.state = state;
+  restyleSubtree(target);
+  if (target.parent) {
+    const auto& kids = target.parent->children;
+    auto pos = std::find(kids.begin(), kids.end(), &target);
+    if (pos != kids.end()) {
+      for (auto sib = pos + 1; sib != kids.end(); ++sib) {
+        restyleSubtree(**sib);
+      }
+    }
+  }
+  layout();
+}
+
 void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   YGNodeRef n = node.yoga;
   YGNodeRef blank = YGNodeNew();
@@ -655,14 +880,76 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   node.basis = -1;
   node.percentBasis = false;
 
+  std::unordered_set<std::string> inlineKeys;
   auto names = props.getPropertyNames(rt);
-  std::vector<std::string> rest;
   for (size_t i = 0; i < names.size(rt); i++) {
-    std::string key = names.getValueAtIndex(rt, i).asString(rt).utf8(rt);
-    auto value = props.getProperty(rt, key.c_str());
-    std::string word = value.isString() ? value.asString(rt).utf8(rt) : "";
-    float number = value.isNumber() ? static_cast<float>(value.asNumber()) : 0;
-    if (!declare(node, key, word, value.isNumber(), number)) rest.push_back(key);
+    inlineKeys.insert(names.getValueAtIndex(rt, i).asString(rt).utf8(rt));
+  }
+
+  node.classes.clear();
+  if (inlineKeys.count("className")) {
+    auto cn = props.getProperty(rt, "className");
+    if (cn.isString()) node.classes = css::splitClassNames(cn.asString(rt).utf8(rt));
+  }
+  node.elementId.clear();
+  if (inlineKeys.count("id")) {
+    auto idVal = props.getProperty(rt, "id");
+    if (idVal.isString()) node.elementId = idVal.asString(rt).utf8(rt);
+  }
+  node.attributes.clear();
+  node.containerName.clear();
+  for (const auto& k : inlineKeys) {
+    auto val = props.getProperty(rt, k.c_str());
+    if (k == "containerName" || k == "container-name") {
+      if (val.isString()) node.containerName = val.asString(rt).utf8(rt);
+      continue;
+    }
+    if (k == "className" || k == "style" || k == "children" || k == "unhandled" ||
+        k == "text" || k == "runs" || k == "html") {
+      continue;
+    }
+    if (val.isString()) node.attributes[css::toLower(k)] = val.asString(rt).utf8(rt);
+    else if (val.isBool()) node.attributes[css::toLower(k)] = val.getBool() ? "true" : "false";
+    else if (val.isNumber()) node.attributes[css::toLower(k)] = std::to_string(val.asNumber());
+  }
+
+  std::vector<std::string> rest;
+  if (!stylesheet_.rules.empty()) {
+    std::deque<css::ElementInfo> arena;
+    const css::ElementInfo* targetInfo = buildLineage(node, arena);
+
+    css::Viewport vp{width_, height_, darkMode_};
+    auto resolved = targetInfo ? css::resolve(stylesheet_, *targetInfo, vp)
+                               : std::unordered_map<std::string, css::CssValue>();
+    std::unordered_set<std::string> importantKeys;
+    for (const auto& [key, val] : resolved) {
+      if (inlineKeys.count(key) && !val.important) continue;
+      if (val.important) importantKeys.insert(key);
+      std::string word = val.isString() ? val.raw : "";
+      float number = val.isNumber() ? val.number : 0;
+      if (!declare(node, key, word, val.isNumber(), number)) {
+        if (val.isNumber()) props.setProperty(rt, key.c_str(), val.number);
+        else if (val.isString()) props.setProperty(rt, key.c_str(), jsi::String::createFromUtf8(rt, val.raw));
+        rest.push_back(key);
+      }
+    }
+
+    for (size_t i = 0; i < names.size(rt); i++) {
+      std::string key = names.getValueAtIndex(rt, i).asString(rt).utf8(rt);
+      if (importantKeys.count(key)) continue;
+      auto value = props.getProperty(rt, key.c_str());
+      std::string word = value.isString() ? value.asString(rt).utf8(rt) : "";
+      float number = value.isNumber() ? static_cast<float>(value.asNumber()) : 0;
+      if (!declare(node, key, word, value.isNumber(), number)) rest.push_back(key);
+    }
+  } else {
+    for (size_t i = 0; i < names.size(rt); i++) {
+      std::string key = names.getValueAtIndex(rt, i).asString(rt).utf8(rt);
+      auto value = props.getProperty(rt, key.c_str());
+      std::string word = value.isString() ? value.asString(rt).utf8(rt) : "";
+      float number = value.isNumber() ? static_cast<float>(value.asNumber()) : 0;
+      if (!declare(node, key, word, value.isNumber(), number)) rest.push_back(key);
+    }
   }
   if (!node.flex) {
     YGNodeStyleSetFlexDirection(n, YGFlexDirectionColumn);

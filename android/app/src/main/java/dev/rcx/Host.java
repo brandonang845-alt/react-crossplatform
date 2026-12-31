@@ -588,6 +588,22 @@ public class Host {
     nativeReleaseBuffer(handle, id);
   }
 
+  public static final int STATE_NONE = 0;
+  public static final int STATE_ACTIVE = 1 << 0;
+  public static final int STATE_FOCUS = 1 << 1;
+  public static final int STATE_DISABLED = 1 << 2;
+  public static final int STATE_HOVER = 1 << 3;
+
+  public void setDarkMode(boolean dark) {
+    if (handle != 0) nativeSetDarkMode(handle, dark);
+  }
+
+  public void setNodeState(int id, int state) {
+    if (handle != 0) nativeSetNodeState(handle, id, state);
+  }
+
+  private native void nativeSetDarkMode(long handle, boolean dark);
+  private native void nativeSetNodeState(long handle, int id, int state);
   private native void nativeResize(long handle, float width, float height);
   private native int nativeCreateBuffer(long handle, int size);
   private native ByteBuffer nativeBuffer(long handle, int id);
