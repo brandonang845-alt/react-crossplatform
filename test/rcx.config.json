@@ -1,0 +1,8 @@
+{
+  "name": "RCX Test",
+  "id": "dev.rcx.test",
+  "entry": "index.jsx",
+  "android": {
+    "abis": ["arm64-v8a"]
+  }
+}

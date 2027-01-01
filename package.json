@@ -15,7 +15,7 @@
     }
   },
   "scripts": {
-    "build": "node cli/rcx.mjs build --project example"
+    "build": "node cli/rcx.mjs build --project test"
   },
   "dependencies": {
     "@babel/core": "^7.28.0",

@@ -117,16 +117,16 @@ jobs:
           
       - run: npm ci
 
-      - name: Build Android APK from example
+      - name: Build Android APK from test project
         env:
           RCX_YOGA_DIR: ${{ runner.temp }}/rcx-deps/yoga
           RCX_HERMES_DIR: ${{ runner.temp }}/rcx-deps/hermes
           RCX_HERMES_LIBS: ${{ runner.temp }}/rcx-deps/hermes-libs
-        run: node cli/rcx.mjs build android --project example
+        run: node cli/rcx.mjs build android --project test
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: example-android-apk
-          path: example/dist/android/app/build/outputs/apk/debug/*.apk
+          name: test-android-apk
+          path: test/dist/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
