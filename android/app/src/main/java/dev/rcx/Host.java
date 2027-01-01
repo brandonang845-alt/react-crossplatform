@@ -74,6 +74,8 @@ public class Host {
   private final SparseArray<String> skinKeys = new SparseArray<>();
   private final SparseArray<Integer> nodeStates = new SparseArray<>();
   private final java.util.Map<String, Typeface> customFonts = new java.util.HashMap<>();
+  private final java.util.Map<String, Typeface> typefaceCache = new java.util.HashMap<>();
+  private static final byte[] SCROLL_EVENT_BYTES = "scroll".getBytes(StandardCharsets.UTF_8);
   private final LruCache<String, Bitmap> images = new LruCache<String, Bitmap>(32 * 1024 * 1024) {
     @Override
     protected int sizeOf(String key, Bitmap bitmap) {
@@ -420,7 +422,7 @@ public class Host {
       float width = (view.getWidth() > 0 ? view.getWidth() : (lp != null && lp.width > 0 ? lp.width : 0)) / density;
       float height = (view.getHeight() > 0 ? view.getHeight() : (lp != null && lp.height > 0 ? lp.height : 0)) / density;
       String json = "{\"x\":" + view.getScrollX() / density + ",\"y\":" + view.getScrollY() / density + ",\"width\":" + width + ",\"height\":" + height + "}";
-      nativeEvent(handle, id, "scroll".getBytes(StandardCharsets.UTF_8), json.getBytes(StandardCharsets.UTF_8));
+      nativeEvent(handle, id, SCROLL_EVENT_BYTES, json.getBytes(StandardCharsets.UTF_8));
     }
   }
 
@@ -673,18 +675,21 @@ public class Host {
     String display = one(props, "display", "flex", "block", "grid", "none");
     String visibility = one(props, "visibility", "visible", "hidden");
     one(props, "overflow", "visible", "hidden", "scroll");
-    view.setVisibility(display.equals("none") ? View.GONE : visibility.equals("hidden") ? View.INVISIBLE : View.VISIBLE);
+    int nextVis = display.equals("none") ? View.GONE : visibility.equals("hidden") ? View.INVISIBLE : View.VISIBLE;
+    if (view.getVisibility() != nextVis) view.setVisibility(nextVis);
     boolean rtl = one(props, "direction", "ltr", "rtl").equals("rtl");
-    view.setTextDirection(rtl ? View.TEXT_DIRECTION_RTL : View.TEXT_DIRECTION_LTR);
+    int nextDir = rtl ? View.TEXT_DIRECTION_RTL : View.TEXT_DIRECTION_LTR;
+    if (view.getTextDirection() != nextDir) view.setTextDirection(nextDir);
     blend(view, props);
     Box.order(view, props.optInt("order", 0));
 
     JSONObject a11yState = props.optJSONObject("accessibilityState");
     boolean disabled = props.optBoolean("disabled", false) || (a11yState != null && a11yState.optBoolean("disabled", false));
-    view.setEnabled(!disabled);
+    if (view.isEnabled() != !disabled) view.setEnabled(!disabled);
     boolean pressable = !disabled && props.optBoolean("pressable");
     view.setOnClickListener(pressable ? v -> emit(id, "press", "null") : null);
-    view.setClickable(pressable || view instanceof EditText || view instanceof WebView);
+    boolean nextClickable = pressable || view instanceof EditText || view instanceof WebView;
+    if (view.isClickable() != nextClickable) view.setClickable(nextClickable);
     feedback(view, pressable, (float) props.optDouble("borderRadius", 0) * density);
     view.setOnTouchListener(!pressable ? null : (v, event) -> {
       int action = event.getActionMasked();
@@ -767,22 +772,37 @@ public class Host {
           if (view instanceof EditText) ((EditText) view).setSelection(next.length());
         }
       }
-      text.setHint(props.optString("placeholder"));
-      text.setTextColor(color(props, "color", Color.BLACK));
-      text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, (float) props.optDouble("fontSize", 16));
-      text.setTypeface(Typeface.create(base, weight, slant));
+      String nextHint = props.optString("placeholder");
+      CharSequence currentHint = text.getHint();
+      if (!nextHint.equals(currentHint == null ? "" : currentHint.toString())) text.setHint(nextHint);
+      int nextColor = color(props, "color", Color.BLACK);
+      if (text.getCurrentTextColor() != nextColor) text.setTextColor(nextColor);
+      float nextSizePx = (float) props.optDouble("fontSize", 16) * density;
+      if (Math.abs(text.getTextSize() - nextSizePx) > 0.01f) text.setTextSize(TypedValue.COMPLEX_UNIT_PX, nextSizePx);
+      String tfKey = face + "|" + weight + "|" + slant;
+      Typeface resolvedTf = typefaceCache.get(tfKey);
+      if (resolvedTf == null) {
+        resolvedTf = Typeface.create(base, weight, slant);
+        typefaceCache.put(tfKey, resolvedTf);
+      }
+      if (text.getTypeface() != resolvedTf) text.setTypeface(resolvedTf);
       double line = props.optDouble("lineHeight", 0);
       if (line > 0) {
         double size = props.optDouble("fontSize", 16);
-        text.setLineHeight((int) Math.round((line < 4 ? line * size : line) * density));
-      } else {
+        int nextLineHeight = (int) Math.round((line < 4 ? line * size : line) * density);
+        if (text.getLineHeight() != nextLineHeight) text.setLineHeight(nextLineHeight);
+      } else if (text.getLineSpacingExtra() != 0f || text.getLineSpacingMultiplier() != 1f) {
         text.setLineSpacing(0, 1);
       }
       String align = one(props, "textAlign", "left", "start", "center", "right", "end");
       one(props, "fontStyle", "normal", "italic");
       int horizontal = align.equals("center") ? Gravity.CENTER_HORIZONTAL : align.equals("right") || align.equals("end") ? Gravity.END : Gravity.START;
-      text.setGravity(horizontal | (view instanceof EditText ? Gravity.CENTER_VERTICAL : Gravity.TOP));
-      text.setPadding(inset(props, "Left"), inset(props, "Top"), inset(props, "Right"), inset(props, "Bottom"));
+      int nextGravity = horizontal | (view instanceof EditText ? Gravity.CENTER_VERTICAL : Gravity.TOP);
+      if (text.getGravity() != nextGravity) text.setGravity(nextGravity);
+      int pl = inset(props, "Left"), pt = inset(props, "Top"), pr = inset(props, "Right"), pb = inset(props, "Bottom");
+      if (text.getPaddingLeft() != pl || text.getPaddingTop() != pt || text.getPaddingRight() != pr || text.getPaddingBottom() != pb) {
+        text.setPadding(pl, pt, pr, pb);
+      }
       textStyles(text, props);
       if (view instanceof EditText) {
         boolean multiline = props.optBoolean("multiline", false);
@@ -881,12 +901,9 @@ public class Host {
     int horizontal = view.getPaddingLeft() + view.getPaddingRight();
     int vertical = view.getPaddingTop() + view.getPaddingBottom();
     int limit = View.MeasureSpec.makeMeasureSpec((int) Math.ceil(maxWidth * density) + horizontal, View.MeasureSpec.AT_MOST);
-    ViewGroup.LayoutParams previous = view.getLayoutParams();
-    view.setLayoutParams(new ViewGroup.LayoutParams(-2, -2));
     view.measure(limit, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
     float width = (float) Math.ceil((view.getMeasuredWidth() - horizontal) / density);
     float height = (float) Math.ceil((view.getMeasuredHeight() - vertical) / density);
-    if (previous != null) view.setLayoutParams(previous);
     return new float[] {width, height};
   }
 

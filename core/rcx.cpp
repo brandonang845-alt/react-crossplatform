@@ -769,9 +769,12 @@ void App::destroy(Node& node) {
 }
 
 void App::apply(const std::string& json, bool background) {
+  if (!background && handedOver_) return;
   auto& rt = *main_;
   try {
-    auto parse = rt.global().getPropertyAsObject(rt, "JSON").getPropertyAsFunction(rt, "parse");
+    auto jsonObj = rt.global().getPropertyAsObject(rt, "JSON");
+    auto parse = jsonObj.getPropertyAsFunction(rt, "parse");
+    auto stringify = jsonObj.getPropertyAsFunction(rt, "stringify");
     auto ops = parse.call(rt, jsi::String::createFromUtf8(rt, json)).asObject(rt).asArray(rt);
     bool handover = background && !handedOver_;
     std::set<int> dirty;
@@ -794,7 +797,6 @@ void App::apply(const std::string& json, bool background) {
         if (found == nodes_.end()) continue;
         Node& node = *found->second;
         auto object = op.getValueAtIndex(rt, at).asObject(rt);
-        auto stringify = rt.global().getPropertyAsObject(rt, "JSON").getPropertyAsFunction(rt, "stringify");
         std::string source = stringify.call(rt, object).asString(rt).utf8(rt);
         if (source == node.props) continue;
         auto classes = node.classes;

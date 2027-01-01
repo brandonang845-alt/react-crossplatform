@@ -1,4 +1,4 @@
-import { createElement, useRef, useState } from 'react'
+import { createElement, useMemo, useRef, useState } from 'react'
 import { View, Text, Scroll } from 'rcx/primitives'
 
 export function Button({
@@ -43,25 +43,44 @@ export function List({
   const lastRange = useRef({ start: 0, end: -1, viewport: 800 })
   const scrollEventStep = itemHeight > 0 && !onScroll ? itemHeight : undefined
 
-  const computeVariableRange = (nextOffset, nextViewport) => {
+  const variableMetrics = useMemo(() => {
+    if (typeof getItemSize !== 'function') return null
     const offsets = new Array(data.length)
+    const sizes = new Array(data.length)
     let total = 0
     for (let i = 0; i < data.length; i++) {
+      const size = variableMetrics.sizes[i]
       offsets[i] = total
-      total += getItemSize(data[i], i)
+      sizes[i] = size
+      total += size
     }
+    return { offsets, sizes, total }
+  }, [data, getItemSize])
+
+  const computeVariableRange = (nextOffset, nextViewport) => {
+    const { offsets, sizes, total } = variableMetrics
+    const len = offsets.length
+    if (len === 0) return { offsets, sizes, total, startIndex: 0, endIndex: 0 }
     const viewEnd = nextOffset + nextViewport
-    let startIndex = 0
-    while (startIndex < data.length && offsets[startIndex] + getItemSize(data[startIndex], startIndex) < nextOffset) {
-      startIndex++
+    let lo = 0
+    let hi = len - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (offsets[mid] + sizes[mid] < nextOffset) lo = mid + 1
+      else hi = mid
     }
-    let endIndex = startIndex
-    while (endIndex < data.length && offsets[endIndex] < viewEnd) {
-      endIndex++
+    let startIndex = lo
+    lo = startIndex
+    hi = len
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (offsets[mid] < viewEnd) lo = mid + 1
+      else hi = mid
     }
+    let endIndex = lo
     startIndex = Math.max(0, startIndex - overscan)
-    endIndex = Math.min(data.length, endIndex + overscan)
-    return { offsets, total, startIndex, endIndex }
+    endIndex = Math.min(len, endIndex + overscan)
+    return { offsets, sizes, total, startIndex, endIndex }
   }
 
   const handleScroll = (event) => {

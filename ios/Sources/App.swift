@@ -33,6 +33,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
   private var sources: [Int32: String] = [:]
   private var effects: [Int32: Effects] = [:]
   private let images = NSCache<NSString, UIImage>()
+  private var fontCache: [String: UIFont] = [:]
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -258,11 +259,16 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     if let control = view as? UIControl { control.isEnabled = !isDisabled }
 
     let family = (read("fontFamily") as? String ?? "").split(separator: ",").first.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) } ?? ""
-    let face = { (size: CGFloat, weight: UIFont.Weight) -> UIFont in
+    let face = { [self] (size: CGFloat, weight: UIFont.Weight) -> UIFont in
+      let key = "\(family)|\(size)|\(weight.rawValue)"
+      if let cached = fontCache[key] { return cached }
       let system = UIFont.systemFont(ofSize: size, weight: weight)
-      if family == "monospace" { return UIFont.monospacedSystemFont(ofSize: size, weight: weight) }
-      if family == "serif", let serif = system.fontDescriptor.withDesign(.serif) { return UIFont(descriptor: serif, size: size) }
-      return UIFont(name: family, size: size) ?? system
+      let resolved: UIFont
+      if family == "monospace" { resolved = UIFont.monospacedSystemFont(ofSize: size, weight: weight) }
+      else if family == "serif", let serif = system.fontDescriptor.withDesign(.serif) { resolved = UIFont(descriptor: serif, size: size) }
+      else { resolved = UIFont(name: family, size: size) ?? system }
+      fontCache[key] = resolved
+      return resolved
     }
     let weigh = { (value: CGFloat) -> UIFont.Weight in
       let steps: [UIFont.Weight] = [.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black]
@@ -527,10 +533,20 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
   }
 
   func scrollViewDidScroll(_ scroll: UIScrollView) {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    scroll.layer.sublayers?.filter { $0.name == "rcx-skin" }.forEach { $0.frame = scroll.bounds }
-    CATransaction.commit()
+    if let layers = scroll.layer.sublayers {
+      var updated = false
+      for layer in layers where layer.name == "rcx-skin" {
+        if layer.frame != scroll.bounds {
+          if !updated {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            updated = true
+          }
+          layer.frame = scroll.bounds
+        }
+      }
+      if updated { CATransaction.commit() }
+    }
     let ident = Int32(scroll.tag)
     guard scrollers.contains(ident) else { return }
     bridge.event(ident, name: "scroll", json: "{\"x\":\(scroll.contentOffset.x),\"y\":\(scroll.contentOffset.y),\"width\":\(scroll.bounds.width),\"height\":\(scroll.bounds.height)}")

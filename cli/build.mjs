@@ -43,6 +43,17 @@ function nativeSpecs(modules) {
   }
 }
 
+function mainReact() {
+  const stub = src('platform/react-main.cjs')
+  return {
+    name: 'main-react',
+    resolveId(source, importer) {
+      if (source === 'react' && importer !== stub) return stub
+      return null
+    }
+  }
+}
+
 function nativeEntry(entry) {
   const id = '\0rcx-entry'
   return {
@@ -93,6 +104,7 @@ async function bundleTarget(entry, modules, target, output, projectRoot) {
     },
     plugins: [
       !web && !ssr && nativeEntry(entry),
+      target === 'main' && mainReact(),
       ssr && ssrEntry(entry),
       nativeSpecs(modules),
       platformBlocks(target),
