@@ -1,6 +1,15 @@
-import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import colorNames from 'color-name'
+
+const tailwindCli = path.join(
+  path.dirname(fileURLToPath(import.meta.resolve('@tailwindcss/cli/package.json'))),
+  'dist',
+  'index.mjs'
+)
 
 const COLOR_FNS = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color-mix'])
 
@@ -914,7 +923,21 @@ export function compileCss(code, _filename = 'styles.css') {
   return compileBlock(stripCommentsAndNormalize(input))
 }
 
-export function css(target) {
+async function compileTailwind(id, projectRoot) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rcx-tailwind-'))
+  const output = path.join(dir, 'styles.css')
+  try {
+    execFileSync(process.execPath, [tailwindCli, '--input', id, '--output', output], {
+      cwd: projectRoot,
+      stdio: 'inherit'
+    })
+    return await readFile(output, 'utf8')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+export function css(target, projectRoot) {
   return {
     name: 'css',
     resolveId(source) {
@@ -922,7 +945,11 @@ export function css(target) {
     },
     async load(id) {
       if (!id.endsWith('.css')) return
-      const source = compileCss(await readFile(id), id)
+      const input = await readFile(id, 'utf8')
+      const css = /@import\s+["']tailwindcss["']/.test(input)
+        ? await compileTailwind(id, projectRoot)
+        : input
+      const source = compileCss(css, id)
       const stylesModule = fileURLToPath(new URL('../src/styles.js', import.meta.url))
       const code =
         target === 'web'

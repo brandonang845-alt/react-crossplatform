@@ -60,11 +60,11 @@ async function build(project, target) {
 
   if (wants('web')) {
     await rm(path.join(dist, 'web'), { recursive: true, force: true })
-    await bundleWeb({ entry, modules, dir: path.join(dist, 'web') })
+    await bundleWeb({ entry, modules, dir: path.join(dist, 'web'), projectRoot: project })
   }
   if (wants('ssr')) {
     await rm(path.join(dist, 'ssr'), { recursive: true, force: true })
-    await bundleSSR({ entry, modules, dir: path.join(dist, 'ssr') })
+    await bundleSSR({ entry, modules, dir: path.join(dist, 'ssr'), projectRoot: project })
   }
   for (const [name, generate, assets, compile] of [
     ['android', androidProject, 'app/src/main/assets', compileAndroid],
@@ -74,7 +74,7 @@ async function build(project, target) {
     const out = path.join(dist, name)
     for (const stale of ['app/src', 'Sources', 'Generated', 'Modules', 'Resources']) await rm(path.join(out, stale), { recursive: true, force: true })
     await generate({ framework, out, config, modules })
-    await bundleNative({ entry, modules, dir: path.join(out, assets) })
+    await bundleNative({ entry, modules, dir: path.join(out, assets), projectRoot: project })
     compile(out)
   }
 }

@@ -28,6 +28,7 @@
     "@babel/plugin-transform-classes": "^7.27.0",
     "@babel/plugin-transform-private-methods": "^7.29.17",
     "@babel/plugin-transform-private-property-in-object": "^7.29.17",
+    "@tailwindcss/cli": "^4.3.5",
     "abort-controller": "^3.0.0",
     "color-name": "^2.0.0",
     "core-js": "^3.52.0",

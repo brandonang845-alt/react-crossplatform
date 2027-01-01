@@ -34,13 +34,10 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import dev.rcx.modules.Modules;
 import java.io.IOException;
@@ -321,13 +318,11 @@ public class Host {
     switch (role) {
       case "button":
       case "imagebutton":
-        return Button.class.getName();
+      case "checkbox":
+      case "switch":
+        return View.class.getName();
       case "image":
         return ImageView.class.getName();
-      case "checkbox":
-        return CheckBox.class.getName();
-      case "switch":
-        return Switch.class.getName();
       case "text":
       case "header":
         return TextView.class.getName();

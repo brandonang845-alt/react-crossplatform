@@ -48,7 +48,7 @@ function BatteryStatus() {
   return (
     <view className="row">
       <text className="label">{status}</text>
-      <button onPress={() => Device.vibrate(100)}>Vibrate</button>
+      <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white" onPress={() => Device.vibrate(100)}>Vibrate</button>
     </view>
   )
 }

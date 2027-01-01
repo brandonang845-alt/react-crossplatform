@@ -65,7 +65,7 @@ function ssrEntry(entry) {
   }
 }
 
-async function bundleTarget(entry, modules, target, output) {
+async function bundleTarget(entry, modules, target, output, projectRoot) {
   const web = target === 'web'
   const ssr = target === 'ssr'
   const bundle = await rolldown({
@@ -96,7 +96,7 @@ async function bundleTarget(entry, modules, target, output) {
       ssr && ssrEntry(entry),
       nativeSpecs(modules),
       platformBlocks(target),
-      css(target),
+      css(target, projectRoot),
       !web && !ssr && hermes
     ].filter(Boolean)
   })
@@ -110,9 +110,9 @@ async function bundleTarget(entry, modules, target, output) {
   await bundle.close()
 }
 
-export async function bundleWeb({ entry, modules, dir }) {
+export async function bundleWeb({ entry, modules, dir, projectRoot }) {
   await mkdir(dir, { recursive: true })
-  await bundleTarget(entry, modules, 'web', dir)
+  await bundleTarget(entry, modules, 'web', dir, projectRoot)
   const entryName = path.basename(entry, path.extname(entry)) + '.js'
   await writeFile(
     path.join(dir, 'index.html'),
@@ -120,13 +120,13 @@ export async function bundleWeb({ entry, modules, dir }) {
   )
 }
 
-export async function bundleSSR({ entry, modules, dir }) {
+export async function bundleSSR({ entry, modules, dir, projectRoot }) {
   await mkdir(dir, { recursive: true })
-  await bundleTarget(entry, modules, 'ssr', path.join(dir, 'server.js'))
+  await bundleTarget(entry, modules, 'ssr', path.join(dir, 'server.js'), projectRoot)
 }
 
-export async function bundleNative({ entry, modules, dir }) {
+export async function bundleNative({ entry, modules, dir, projectRoot }) {
   await mkdir(dir, { recursive: true })
-  await bundleTarget(entry, modules, 'main', path.join(dir, 'main.js'))
-  await bundleTarget(entry, modules, 'background', path.join(dir, 'background.js'))
+  await bundleTarget(entry, modules, 'main', path.join(dir, 'main.js'), projectRoot)
+  await bundleTarget(entry, modules, 'background', path.join(dir, 'background.js'), projectRoot)
 }
