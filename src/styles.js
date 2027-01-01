@@ -34,8 +34,6 @@ export function setNodeState(id, state) {
   globalThis.__rcxSetNodeState?.(id, state)
 }
 
-// Thin delegate to the C++ CSS engine so rich-text <Text> runs and imperative lookups
-// resolve through the exact same specificity/media/var/index engine as native layout.
 export function resolve(className = '', style, tag = '', nodeId = -1) {
   const fromCss =
     className && typeof globalThis.__rcxResolveStyle === 'function'

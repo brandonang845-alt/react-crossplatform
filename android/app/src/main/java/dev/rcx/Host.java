@@ -35,7 +35,6 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.CheckBox;
-import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -69,6 +68,8 @@ public class Host {
   private final Handler background;
   private final ExecutorService loader = Executors.newFixedThreadPool(3);
   private final Set<Integer> scrollers = new HashSet<>();
+  private final SparseArray<Integer> nodeStates = new SparseArray<>();
+  private final java.util.Map<String, Typeface> customFonts = new java.util.HashMap<>();
   private final LruCache<String, Bitmap> images = new LruCache<String, Bitmap>(32 * 1024 * 1024) {
     @Override
     protected int sizeOf(String key, Bitmap bitmap) {
@@ -96,6 +97,7 @@ public class Host {
     } else {
       nativeResize(handle, width / density, height / density);
     }
+    syncViewportPrefs();
   }
 
   private byte[] asset(String name) {
@@ -103,6 +105,35 @@ public class Host {
       return in.readAllBytes();
     } catch (IOException error) {
       throw new IllegalStateException(error);
+    }
+  }
+
+  private byte[] fetchStylesheet(String url) {
+    if (url == null || url.isEmpty() || url.startsWith("http://") || url.startsWith("https://")) return null;
+    String clean = url.startsWith("/") ? url.substring(1) : url;
+    try (InputStream in = context.getAssets().open(clean)) {
+      return in.readAllBytes();
+    } catch (IOException ignored) {
+      return null;
+    }
+  }
+
+  private void registerFont(String family, String src, String weight, String style) {
+    if (family == null || family.isEmpty() || src == null || src.isEmpty()) return;
+    String key = family.replace("\"", "").replace("'", "").trim();
+    if (key.isEmpty() || customFonts.containsKey(key)) return;
+    int urlIdx = src.indexOf("url(");
+    if (urlIdx < 0) return;
+    int closeIdx = src.indexOf(')', urlIdx + 4);
+    if (closeIdx <= urlIdx + 4) return;
+    String path = src.substring(urlIdx + 4, closeIdx).trim().replace("\"", "").replace("'", "");
+    if (path.startsWith("/")) path = path.substring(1);
+    if (path.isEmpty() || path.startsWith("http://") || path.startsWith("https://")) return;
+    try {
+      Typeface tf = Typeface.createFromAsset(context.getAssets(), path);
+      if (tf != null) customFonts.put(key, tf);
+    } catch (RuntimeException ignored) {
+      // Font asset missing or unreadable.
     }
   }
 
@@ -211,13 +242,6 @@ public class Host {
         view = input;
         break;
       }
-      case "switch":
-      case "checkbox": {
-        CompoundButton toggle = string(type).equals("switch") ? new Switch(context) : new CheckBox(context);
-        toggle.setOnCheckedChangeListener((button, checked) -> emit(id, "change", String.valueOf(checked)));
-        view = toggle;
-        break;
-      }
       default:
         view = new Box(context);
     }
@@ -231,6 +255,7 @@ public class Host {
       return;
     }
     View view = views.get(id);
+    Effects.refresh();
     if (view == null || !scrollers.contains(id)) return;
     float width = view.getLayoutParams().width / density;
     float height = view.getLayoutParams().height / density;
@@ -392,12 +417,13 @@ public class Host {
       }
     };
     applying = true;
-    GradientDrawable shape = new GradientDrawable();
-    shape.setColor(color(props, "backgroundColor", Color.TRANSPARENT));
-    shape.setCornerRadius((float) props.optDouble("borderRadius", 0) * density);
-    shape.setStroke((int) (props.optDouble("borderWidth", 0) * density), color(props, "borderColor", Color.BLACK));
-    if (!(view instanceof WebView)) view.setBackground(shape);
+    if (!(view instanceof WebView)) view.setBackground(new Skin(props, density));
     view.setAlpha((float) props.optDouble("opacity", 1));
+    Effects.set(view, props.optString("transform"), props.optString("clipPath"), props.optString("maskImage"),
+        "hidden".equals(props.optString("overflow")), (float) props.optDouble("borderRadius", 0),
+        props.optString("transformOrigin"), props.optString("boxShadow"),
+        props.optString("filter"), props.optString("backdropFilter"));
+    Effects.refresh();
     view.setVisibility("none".equals(props.optString("display")) ? View.GONE : View.VISIBLE);
 
     JSONObject a11yState = props.optJSONObject("accessibilityState");
@@ -405,8 +431,15 @@ public class Host {
     view.setEnabled(!disabled);
     boolean pressable = !disabled && props.optBoolean("pressable");
     view.setOnClickListener(pressable ? v -> emit(id, "press", "null") : null);
-    view.setClickable(pressable || view instanceof CompoundButton || view instanceof EditText || view instanceof WebView);
+    view.setClickable(pressable || view instanceof EditText || view instanceof WebView);
     feedback(view, pressable, (float) props.optDouble("borderRadius", 0) * density);
+    view.setOnTouchListener(!pressable ? null : (v, event) -> {
+      int action = event.getActionMasked();
+      if (action == android.view.MotionEvent.ACTION_DOWN) setNodeStateFlag(id, STATE_ACTIVE, true);
+      else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) setNodeStateFlag(id, STATE_ACTIVE, false);
+      return false;
+    });
+    if (view instanceof EditText) view.setOnFocusChangeListener((v, focused) -> setNodeStateFlag(id, STATE_FOCUS, focused));
     if (props.optBoolean("scrollable")) scrollers.add(id);
     if (view instanceof ScrollView || view instanceof HorizontalScrollView) {
       boolean wantsHorizontal = props.optBoolean("horizontal", false);
@@ -456,10 +489,18 @@ public class Host {
         else if (!src.isEmpty()) web.loadUrl(src);
       }
     }
-    if (view instanceof CompoundButton) {
-      ((CompoundButton) view).setChecked(props.optBoolean("checked"));
-    } else if (view instanceof TextView) {
+    if (view instanceof TextView) {
       TextView text = (TextView) view;
+      String face = props.optString("fontFamily").split(",")[0].replace("\"", "").trim();
+      double line = props.optDouble("lineHeight", 0);
+      if (line > 0) {
+        double size = props.optDouble("fontSize", 16);
+        float target = (float) ((line < 4 ? line * size : line) * density);
+        text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, (float) size * density);
+        text.setLineSpacing(target - text.getPaint().getFontMetricsInt(null), 1);
+      } else {
+        text.setLineSpacing(0, 1);
+      }
       JSONArray runs = view instanceof EditText ? null : props.optJSONArray("runs");
       if (runs != null && runs.length() > 0) {
         SpannableStringBuilder builder = new SpannableStringBuilder();
@@ -478,6 +519,9 @@ public class Host {
           }
           boolean bold = run.optInt("fontWeight", 400) >= 600;
           boolean italic = "italic".equals(run.optString("fontStyle"));
+          String family = props.optString("fontFamily");
+          if (!family.isEmpty()) builder.setSpan(new android.text.style.TypefaceSpan(family.split(",")[0].replace("\"", "").trim()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+          if (run.has("letterSpacing")) text.setLetterSpacing((float) (run.optDouble("letterSpacing", 0) / run.optDouble("fontSize", 16)));
           if (bold && italic) {
             builder.setSpan(new StyleSpan(Typeface.BOLD_ITALIC), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
           } else if (bold) {
@@ -504,7 +548,8 @@ public class Host {
       text.setHint(props.optString("placeholder"));
       text.setTextColor(color(props, "color", Color.BLACK));
       text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, (float) props.optDouble("fontSize", 16));
-      text.setTypeface(null, props.optInt("fontWeight", 400) >= 600 ? 1 : 0);
+      Typeface custom = face.isEmpty() ? null : customFonts.get(face);
+      text.setTypeface(custom != null ? custom : (face.isEmpty() ? null : android.graphics.Typeface.create(face, 0)), props.optInt("fontWeight", 400) >= 600 ? 1 : 0);
       String align = props.optString("textAlign");
       int horizontal = align.equals("center") ? Gravity.CENTER_HORIZONTAL : align.equals("right") ? Gravity.END : Gravity.START;
       text.setGravity(horizontal | (view instanceof EditText ? Gravity.CENTER_VERTICAL : Gravity.TOP));
@@ -550,6 +595,7 @@ public class Host {
     view.setLayoutParams(new ViewGroup.LayoutParams(w, h));
     view.setX(x * density);
     view.setY(y * density);
+    Effects.placed(view);
     if (view instanceof ScrollView) {
       container(id).setLayoutParams(new ScrollView.LayoutParams(w, Math.max(h, Math.round(contentHeight * density))));
     } else if (view instanceof HorizontalScrollView) {
@@ -593,16 +639,38 @@ public class Host {
   public static final int STATE_FOCUS = 1 << 1;
   public static final int STATE_DISABLED = 1 << 2;
   public static final int STATE_HOVER = 1 << 3;
+  public static final int STATE_CHECKED = 1 << 4;
+
+  public void syncViewportPrefs() {
+    if (handle == 0) return;
+    android.content.res.Configuration cfg = context.getResources().getConfiguration();
+    int night = cfg.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+    setDarkMode(night == android.content.res.Configuration.UI_MODE_NIGHT_YES);
+    float animScale = android.provider.Settings.Global.getFloat(
+        context.getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
+    boolean reducedMotion = animScale == 0.0f;
+    float fontScale = cfg.fontScale > 0.0f ? cfg.fontScale : 1.0f;
+    nativeSetViewportPrefs(handle, reducedMotion, false, false, fontScale);
+  }
 
   public void setDarkMode(boolean dark) {
     if (handle != 0) nativeSetDarkMode(handle, dark);
   }
 
   public void setNodeState(int id, int state) {
+    nodeStates.put(id, state);
     if (handle != 0) nativeSetNodeState(handle, id, state);
   }
 
+  public void setNodeStateFlag(int id, int flag, boolean on) {
+    int prev = nodeStates.get(id, 0);
+    int next = on ? (prev | flag) : (prev & ~flag);
+    if (next == prev) return;
+    setNodeState(id, next);
+  }
+
   private native void nativeSetDarkMode(long handle, boolean dark);
+  private native void nativeSetViewportPrefs(long handle, boolean reducedMotion, boolean canHover, boolean finePointer, float fontScale);
   private native void nativeSetNodeState(long handle, int id, int state);
   private native void nativeResize(long handle, float width, float height);
   private native int nativeCreateBuffer(long handle, int size);

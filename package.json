@@ -31,8 +31,6 @@
     "abort-controller": "^3.0.0",
     "color-name": "^2.0.0",
     "core-js": "^3.52.0",
-    "css-tree": "^3.2.1",
-    "lightningcss": "1.33.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-reconciler": "0.34.0",

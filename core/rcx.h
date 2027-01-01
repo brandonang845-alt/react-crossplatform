@@ -11,7 +11,7 @@
 #include <vector>
 #include <jsi/jsi.h>
 #include <yoga/Yoga.h>
-#include "css_engine.hpp"
+#include "ssi.hpp"
 
 namespace rcx {
 
@@ -53,11 +53,13 @@ struct Platform {
   virtual void log(const std::string& message) = 0;
   virtual std::string invoke(bool background, int call, const std::string& module, const std::string& method, const std::string& args) = 0;
   virtual bool hasDirectInvoke() const { return false; }
-  virtual Value invokeDirect(bool background, int call, const std::string& module, const std::string& method, const std::vector<Value>& args) { return Value::null(); }
+  virtual Value invokeDirect(bool /*background*/, int /*call*/, const std::string& /*module*/, const std::string& /*method*/, const std::vector<Value>& /*args*/) { return Value::null(); }
   virtual void releaseRef(bool background, const std::string& module, const std::string& id) {
     invoke(background, 0, module, "$release", "[\"" + id + "\"]");
   }
-  virtual Value callRef(bool background, const std::string& module, const std::string& id, const std::string& method, const std::vector<Value>& args) { return Value::null(); }
+  virtual Value callRef(bool /*background*/, const std::string& /*module*/, const std::string& /*id*/, const std::string& /*method*/, const std::vector<Value>& /*args*/) { return Value::null(); }
+  virtual bool fetchStylesheet(const std::string& /*url*/, std::string& /*outCss*/) { return false; }
+  virtual void registerFont(const std::string& /*family*/, const std::string& /*src*/, const std::string& /*weight*/, const std::string& /*style*/) {}
 };
 
 class SharedBuffer : public facebook::jsi::MutableBuffer {
@@ -117,12 +119,26 @@ struct Node {
   std::vector<std::string> classes;
   std::unordered_map<std::string, std::string> attributes;
   std::string containerName;
-  uint8_t state = css::StateNone;
+  uint8_t state = ssi::StateNone;
+  ssi::PseudoElement pseudo = ssi::PseudoElement::None;
   bool flex = false;
   float grow = 0;
   float shrink = 1;
   float basis = -1;
   bool percentBasis = false;
+  std::string animation;
+  double animationStart = 0;
+  bool moving = false;
+  std::string columns;
+  float gap = 0;
+  std::unordered_map<std::string, std::string> sizes;
+  std::unordered_map<std::string, ssi::CssValue> goals;
+  std::unordered_map<std::string, ssi::CssValue> shown;
+  struct Tween {
+    ssi::CssValue from;
+    double start;
+  };
+  std::unordered_map<std::string, Tween> tweens;
 };
 
 class App {
@@ -133,6 +149,7 @@ class App {
   void resize(float width, float height);
   void loadStylesheet(const std::string& css);
   void setDarkMode(bool dark);
+  void setViewportPrefs(bool prefersReducedMotion, bool canHover, bool finePointer, float fontScale);
   void setNodeState(int id, uint8_t state);
   void event(int id, std::string name, std::string json);
   void fire(bool background, int timer);
@@ -152,6 +169,12 @@ class App {
   void create(int id, const std::string& type);
   void style(Node& node, facebook::jsi::Runtime& runtime, facebook::jsi::Object& props);
   void restyle(Node& node);
+  void animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& resolved, const ssi::Viewport& vp);
+  void tick();
+  bool adjust(Node& node);
+  void dressBoxes(Node& host, facebook::jsi::Runtime& runtime);
+  void dressPseudo(Node& node, facebook::jsi::Runtime& runtime, facebook::jsi::Object& props);
+  bool ticking_ = false;
   void restyleSubtree(Node& node);
   void restyleAll();
   void detach(Node& child);
@@ -172,7 +195,12 @@ class App {
   float width_ = 0;
   float height_ = 0;
   bool darkMode_ = false;
-  css::Stylesheet stylesheet_ = css::parseStylesheet("");
+  bool prefersReducedMotion_ = false;
+  bool canHover_ = false;
+  bool finePointer_ = false;
+  float fontScale_ = 1.0f;
+  ssi::Viewport currentViewport() const;
+  ssi::Stylesheet stylesheet_;
 };
 
 }

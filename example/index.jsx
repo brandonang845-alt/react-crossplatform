@@ -8,6 +8,7 @@ import { Chat } from './Chat'
 import { Checks } from './Checks'
 import { Social, Pos, Search } from './Lab'
 import { Network } from './Network'
+import { CssTest } from './CssTest'
 import { Routes, Route, useNavigate } from 'react-router'
 
 <web-import>
@@ -83,6 +84,7 @@ export default function App() {
         <Route path="/pos" element={<Pos />} />
         <Route path="/search" element={<Search />} />
         <Route path="/network" element={<Network />} />
+        <Route path="/css" element={<CssTest />} />
       </Routes>
     </Router>
   )
@@ -123,6 +125,9 @@ function Home() {
       <text href="/pos">POS test</text>
       <text href="/search">Search test</text>
       <text href="/network">Network test</text>
+      <native-only>
+        <text href="/css">CSS test</text>
+      </native-only>
       <view className="row">
         <textbox className="input" value={draft} onChange={setDraft} placeholder="New task" />
         <button onPress={add}>Add</button>

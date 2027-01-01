@@ -263,6 +263,31 @@ struct Android : rcx::Platform {
     e->DeleteLocalRef(modStr);
     return out;
   }
+  bool fetchStylesheet(const std::string& url, std::string& outCss) override {
+    JNIEnv* e = env();
+    jstring urlStr = e->NewStringUTF(url.c_str());
+    auto result = static_cast<jbyteArray>(e->CallObjectMethod(host, method("fetchStylesheet", "(Ljava/lang/String;)[B"), urlStr));
+    e->DeleteLocalRef(urlStr);
+    if (!result) return false;
+    outCss = utf8(e, result);
+    e->DeleteLocalRef(result);
+    return true;
+  }
+  void registerFont(const std::string& family, const std::string& src, const std::string& weight, const std::string& style) override {
+    JNIEnv* e = env();
+    jstring famStr = e->NewStringUTF(family.c_str());
+    jstring srcStr = e->NewStringUTF(src.c_str());
+    jstring wStr = e->NewStringUTF(weight.c_str());
+    jstring sStr = e->NewStringUTF(style.c_str());
+    e->CallVoidMethod(
+        host,
+        method("registerFont", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+        famStr, srcStr, wStr, sStr);
+    e->DeleteLocalRef(sStr);
+    e->DeleteLocalRef(wStr);
+    e->DeleteLocalRef(srcStr);
+    e->DeleteLocalRef(famStr);
+  }
   void log(const std::string& message) override { __android_log_print(ANDROID_LOG_INFO, "rcx", "%s", message.c_str()); }
 };
 
@@ -287,6 +312,12 @@ JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeLoadStyles(JNIEnv* e, jobject, jl
 
 JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeSetDarkMode(JNIEnv*, jobject, jlong handle, jboolean dark) {
   reinterpret_cast<Android*>(handle)->app->setDarkMode(dark == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeSetViewportPrefs(
+    JNIEnv*, jobject, jlong handle, jboolean reducedMotion, jboolean canHover, jboolean finePointer, jfloat fontScale) {
+  reinterpret_cast<Android*>(handle)->app->setViewportPrefs(
+      reducedMotion == JNI_TRUE, canHover == JNI_TRUE, finePointer == JNI_TRUE, static_cast<float>(fontScale));
 }
 
 JNIEXPORT void JNICALL Java_dev_rcx_Host_nativeSetNodeState(JNIEnv*, jobject, jlong handle, jint id, jint state) {

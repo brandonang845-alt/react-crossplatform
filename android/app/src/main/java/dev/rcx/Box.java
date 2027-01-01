@@ -1,12 +1,24 @@
 package dev.rcx;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.view.View;
 import android.view.ViewGroup;
 
 public class Box extends ViewGroup {
   public Box(Context context) {
     super(context);
+    setClipChildren(false);
+  }
+
+  @Override
+  protected boolean drawChild(Canvas canvas, View child, long time) {
+    Effects effects = Effects.of(child);
+    if (effects == null) return super.drawChild(canvas, child, time);
+    int save = effects.begin(canvas, child);
+    boolean more = super.drawChild(canvas, child, time);
+    effects.end(canvas, child, save);
+    return more;
   }
 
   @Override

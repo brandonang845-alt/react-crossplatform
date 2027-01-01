@@ -102,6 +102,15 @@ struct IOS : rcx::Platform {
     id result = [views callRef:onBackground module:ns(module) refId:ns(ident) method:ns(method) args:list];
     return fromObjC(result);
   }
+  bool fetchStylesheet(const std::string& url, std::string& outCss) override {
+    NSString* result = [views fetchStylesheet:ns(url)];
+    if (!result) return false;
+    outCss = result.UTF8String;
+    return true;
+  }
+  void registerFont(const std::string& family, const std::string& src, const std::string& weight, const std::string& style) override {
+    [views registerFont:ns(family) src:ns(src) weight:ns(weight) style:ns(style)];
+  }
   void log(const std::string& message) override { NSLog(@"rcx: %@", ns(message)); }
 };
 
@@ -130,6 +139,10 @@ struct IOS : rcx::Platform {
 
 - (void)setDarkMode:(BOOL)dark {
   _platform->app->setDarkMode(dark);
+}
+
+- (void)setViewportPrefs:(BOOL)reducedMotion canHover:(BOOL)canHover finePointer:(BOOL)finePointer fontScale:(float)fontScale {
+  _platform->app->setViewportPrefs(reducedMotion, canHover, finePointer, fontScale);
 }
 
 - (void)setNodeState:(int)ident state:(uint8_t)state {

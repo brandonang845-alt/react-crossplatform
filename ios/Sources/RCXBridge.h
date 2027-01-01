@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)remove:(int)ident;
 - (void)frame:(int)ident rect:(CGRect)rect contentSize:(CGSize)contentSize;
 - (CGSize)measure:(int)ident maxWidth:(CGFloat)maxWidth;
+- (nullable NSString *)fetchStylesheet:(NSString *)url;
+- (void)registerFont:(NSString *)family src:(NSString *)src weight:(NSString *)weight style:(NSString *)style;
 @end
 
 @interface RCXBridge : NSObject
@@ -20,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)start:(NSString *)main background:(NSString *)background size:(CGSize)size;
 - (void)loadStylesheet:(NSString *)css;
 - (void)setDarkMode:(BOOL)dark;
+- (void)setViewportPrefs:(BOOL)reducedMotion canHover:(BOOL)canHover finePointer:(BOOL)finePointer fontScale:(float)fontScale;
 - (void)setNodeState:(int)ident state:(uint8_t)state;
 - (void)resize:(CGSize)size;
 - (void)reply:(BOOL)background call:(int)call replies:(NSString *)replies;
