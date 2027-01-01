@@ -53,13 +53,13 @@ struct Platform {
   virtual void log(const std::string& message) = 0;
   virtual std::string invoke(bool background, int call, const std::string& module, const std::string& method, const std::string& args) = 0;
   virtual bool hasDirectInvoke() const { return false; }
-  virtual Value invokeDirect(bool /*background*/, int /*call*/, const std::string& /*module*/, const std::string& /*method*/, const std::vector<Value>& /*args*/) { return Value::null(); }
+  virtual Value invokeDirect(bool , int , const std::string& , const std::string& , const std::vector<Value>& ) { return Value::null(); }
   virtual void releaseRef(bool background, const std::string& module, const std::string& id) {
     invoke(background, 0, module, "$release", "[\"" + id + "\"]");
   }
-  virtual Value callRef(bool /*background*/, const std::string& /*module*/, const std::string& /*id*/, const std::string& /*method*/, const std::vector<Value>& /*args*/) { return Value::null(); }
-  virtual bool fetchStylesheet(const std::string& /*url*/, std::string& /*outCss*/) { return false; }
-  virtual void registerFont(const std::string& /*family*/, const std::string& /*src*/, const std::string& /*weight*/, const std::string& /*style*/) {}
+  virtual Value callRef(bool , const std::string& , const std::string& , const std::string& , const std::vector<Value>& ) { return Value::null(); }
+  virtual bool fetchStylesheet(const std::string& , std::string& ) { return false; }
+  virtual void registerFont(const std::string& , const std::string& , const std::string& , const std::string& ) {}
 };
 
 class SharedBuffer : public facebook::jsi::MutableBuffer {
@@ -122,6 +122,14 @@ struct Node {
   uint8_t state = ssi::StateNone;
   ssi::PseudoElement pseudo = ssi::PseudoElement::None;
   bool flex = false;
+  bool horizontal = false;
+  bool hasFrame = false;
+  float lastX = 0;
+  float lastY = 0;
+  float lastW = 0;
+  float lastH = 0;
+  float lastContentW = 0;
+  float lastContentH = 0;
   float grow = 0;
   float shrink = 1;
   float basis = -1;

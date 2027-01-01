@@ -156,7 +156,6 @@ function parseColor(raw) {
   const fn = s.slice(0, open).trim()
   const inner = s.slice(open + 1, -1).trim()
 
-  // Relative color syntax: <fn>(from <base-color> c1 c2 c3 [/ alpha])
   if (/^from\s+/i.test(inner)) {
     const body = inner.slice(4).trim()
     const slashParts = splitTopLevel(body, '/')
@@ -681,7 +680,7 @@ function minifyValue(raw) {
     }
     out += ch
   }
-  // Fold zero length units outside math function arguments: 0px -> 0
+
   {
     const mathStack = []
     let depth = 0
@@ -822,7 +821,6 @@ function combineSelectors(parentList, childList) {
   return minifySelector(out.join(','))
 }
 
-// Generic CSS serializer with nesting flattening: never registers or checks property names.
 function compileBlock(src, parentSel = '') {
   let decls = []
   let nested = ''

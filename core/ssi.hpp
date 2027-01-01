@@ -279,10 +279,10 @@ struct StyleSheetInterface {
     return false;
   }
   virtual bool parseValue(
-      const std::string& /*property*/,
-      const std::string& /*raw*/,
-      const ValueContext& /*ctx*/,
-      CssValue& /*out*/) const {
+      const std::string& ,
+      const std::string& ,
+      const ValueContext& ,
+      CssValue& ) const {
     return false;
   }
   virtual void setProperty(const std::string& camelProp, const CssValue& value) = 0;
@@ -1465,7 +1465,7 @@ inline std::vector<std::pair<std::string, std::string>> expandShorthand(
   if (prop == "margin" || prop == "padding") return expandBox(prop + "-", "", parts);
   if (prop == "inset") return expandBox("", "", parts);
   if (prop.rfind("--", 0) == 0) return {{prop, value}};
-  // Generic logical-axis expansion (works for margin-*, padding-*, border-*, etc. without registering each property)
+
   auto stripSuffix = [&](const std::string& suf, std::string& base) {
     if (prop.size() > suf.size() && prop.compare(prop.size() - suf.size(), suf.size(), suf) == 0) {
       base = prop.substr(0, prop.size() - suf.size());
@@ -2770,7 +2770,6 @@ inline bool containerGroupsMatch(
   return true;
 }
 
-// --- CSS Syntax Module Level 3 Tokenizer ---
 enum class TokenType : uint8_t {
   Ident, Function, AtKeyword, Hash, String, BadString,
   Url, BadUrl, Delim, Number, Percentage, Dimension,
@@ -2796,7 +2795,7 @@ inline bool isCssNameChar(unsigned char c) {
 }
 
 inline std::string readCssEscape(const std::string& s, size_t& i) {
-  // Assumes s[i] == '\'
+
   if (i + 1 >= s.size()) { ++i; return "\xEF\xBF\xBD"; }
   ++i;
   char next = s[i];
@@ -2855,7 +2854,7 @@ inline std::vector<CssToken> tokenizeCss(const std::string& s) {
   size_t i = 0;
   const size_t n = s.size();
   while (i < n) {
-    // Comments
+
     if (s[i] == '/' && i + 1 < n && s[i + 1] == '*') {
       size_t end = s.find("*/", i + 2);
       i = (end == std::string::npos) ? n : end + 2;
@@ -2926,7 +2925,7 @@ inline std::vector<CssToken> tokenizeCss(const std::string& s) {
       }
       continue;
     }
-    // Number / Percentage / Dimension
+
     bool startsNum = std::isdigit(c) ||
                      (c == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(s[i + 1]))) ||
                      ((c == '+' || c == '-') && i + 1 < n &&
@@ -3007,11 +3006,10 @@ inline std::vector<CssToken> tokenizeCss(const std::string& s) {
   return tokens;
 }
 
-
 struct TokenBlockItem {
   bool isBlock = false;
-  std::string header; // statement text (if !isBlock) or prelude before '{' (if isBlock)
-  std::string body;   // content inside '{...}' (if isBlock)
+  std::string header;
+  std::string body;
 };
 
 inline std::string serializeTokenRange(const std::vector<CssToken>& toks, size_t a, size_t b) {
@@ -3124,7 +3122,6 @@ inline std::vector<TokenBlockItem> scanTopLevelWithTokenizer(const std::string& 
   }
   return items;
 }
-
 
 inline std::string replaceAmpOutsideQuotes(const std::string& sel, const std::string& parent) {
   std::string out;
@@ -3712,7 +3709,7 @@ inline std::unordered_map<std::string, CssValue> resolveWithInterface(
         inheritedVars[k] = pv.value;
       }
     }
-    // Registered @property with inherits: false does not propagate from parent to child.
+
     if (!isTarget) {
       for (const auto& [pname, pr] : sheet.registeredProperties) {
         if (!pr.inherits) {
@@ -3956,7 +3953,6 @@ inline std::unordered_map<std::string, CssValue> resolveWithInterface(
   return result;
 }
 
-// Default SSI sink that collects resolved properties into a map.
 struct StyleMap : StyleSheetInterface {
   std::unordered_map<std::string, CssValue> values;
   void setProperty(const std::string& camelProp, const CssValue& value) override {
@@ -3964,8 +3960,6 @@ struct StyleMap : StyleSheetInterface {
   }
 };
 
-// Primary SSI entry point: resolves and cascades stylesheet rules directly into any
-// host StyleSheetInterface without hardcoded compatible/incompatible property lists.
 inline void resolve(
     const Stylesheet& sheet,
     const ElementInfo& element,
@@ -3979,7 +3973,6 @@ inline void resolve(
   ssi.commit();
 }
 
-// Convenience overload backed by StyleMap (cached when using default SSI semantics).
 inline std::unordered_map<std::string, CssValue> resolve(
     const Stylesheet& sheet,
     const ElementInfo& element,
@@ -4185,8 +4178,6 @@ inline std::unordered_map<std::string, CssValue> sampleKeyframes(
   return out;
 }
 
-
-// Host-side @import resolver with cycle protection and @layer/@supports/@media wrapping.
 inline std::string resolveRelativeUrl(const std::string& baseUrl, const std::string& relUrl) {
   if (relUrl.empty() || relUrl[0] == '/' ||
       relUrl.find("://") != std::string::npos || baseUrl.empty()) {

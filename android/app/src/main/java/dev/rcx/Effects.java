@@ -36,6 +36,13 @@ final class Effects {
   private float appliedX;
   private float appliedY;
   private Matrix shear;
+  private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+  private final Paint maskPaint = new Paint();
+  private static int backdropCount;
+
+  static boolean hasBackdrop() {
+    return backdropCount > 0;
+  }
 
   static Effects of(View view) {
     return all.get(view);
@@ -56,15 +63,23 @@ final class Effects {
     e.origin = origin;
     e.shadow = shadow;
     e.blur = blur(filter);
-    e.backdrop = blur(backdrop);
+    float nextBackdrop = blur(backdrop);
+    if (e.backdrop <= 0 && nextBackdrop > 0) backdropCount++;
+    else if (e.backdrop > 0 && nextBackdrop <= 0 && backdropCount > 0) backdropCount--;
+    e.backdrop = nextBackdrop;
     e.apply(view);
     view.invalidate();
     if (view.getParent() instanceof View) ((View) view.getParent()).invalidate();
   }
 
   static void refresh() {
+    if (backdropCount <= 0) return;
+    java.util.Set<View> invalidated = new java.util.HashSet<>();
     for (java.util.Map.Entry<View, Effects> entry : all.entrySet()) {
-      if (entry.getValue().backdrop > 0 && entry.getKey().getParent() instanceof View) ((View) entry.getKey().getParent()).invalidate();
+      if (entry.getValue().backdrop > 0 && entry.getKey().getParent() instanceof View) {
+        View parent = (View) entry.getKey().getParent();
+        if (invalidated.add(parent)) parent.invalidate();
+      }
     }
   }
 
@@ -140,8 +155,8 @@ final class Effects {
   private void apply(View view) {
     float density = view.getResources().getDisplayMetrics().density;
     ViewGroup.LayoutParams params = view.getLayoutParams();
-    float w = params == null ? 0 : params.width;
-    float h = params == null ? 0 : params.height;
+    float w = params != null && params.width > 0 ? params.width : view.getWidth();
+    float h = params != null && params.height > 0 ? params.height : view.getHeight();
     String[] pivot = origin.trim().split("\\s+");
     view.setPivotX(origin.isEmpty() ? w / 2 : position(pivot[0], w, density));
     view.setPivotY(pivot.length < 2 ? h / 2 : position(pivot[1], h, density));
@@ -248,27 +263,25 @@ final class Effects {
     for (String word : shadow.split(" ")) {
       if (word.startsWith("#")) color = Skin.parse(word, color);
     }
-    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    paint.setColor(color);
+    shadowPaint.setColor(color);
     float blur = words.length > 2 && !words[2].startsWith("#") && !words[2].startsWith("rgb") ? number(words[2]) * density : 0;
-    if (blur > 0) paint.setMaskFilter(new BlurMaskFilter(blur / 2, BlurMaskFilter.Blur.NORMAL));
+    shadowPaint.setMaskFilter(blur > 0 ? new BlurMaskFilter(blur / 2, BlurMaskFilter.Blur.NORMAL) : null);
     Path path = child.getBackground() instanceof Skin
         ? ((Skin) child.getBackground()).outline(child.getWidth(), child.getHeight())
         : new Path();
     path.transform(child.getMatrix());
     path.offset(child.getLeft() + number(words[0]) * density, child.getTop() + number(words[1]) * density);
-    canvas.drawPath(path, paint);
+    canvas.drawPath(path, shadowPaint);
   }
 
   void end(Canvas canvas, View child, int save) {
     Shader shader = mask.isEmpty() ? null : gradient(child.getWidth(), child.getHeight());
     if (shader != null) {
-      Paint paint = new Paint();
-      paint.setShader(shader);
-      paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+      maskPaint.setShader(shader);
+      maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
       canvas.translate(child.getLeft(), child.getTop());
       canvas.concat(child.getMatrix());
-      canvas.drawRect(0, 0, child.getWidth(), child.getHeight(), paint);
+      canvas.drawRect(0, 0, child.getWidth(), child.getHeight(), maskPaint);
     }
     canvas.restoreToCount(save);
   }

@@ -1,4 +1,5 @@
 #include "rcx.h"
+#include "generated_supported_props.hpp"
 #include "svg_path.hpp"
 #include <algorithm>
 #include <cctype>
@@ -168,55 +169,13 @@ static YGSize measureNode(YGNodeConstRef yoga, float width, YGMeasureMode widthM
   return {size.width, size.height};
 }
 
-static const std::unordered_set<std::string>& rcxSupportedProperties() {
-  static const std::unordered_set<std::string> kSupported = {
-      // Layout / Yoga
-      "width", "height", "min-width", "min-height", "max-width", "max-height",
-      "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
-      "margin-horizontal", "margin-vertical", "margin-start", "margin-end",
-      "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
-      "padding-horizontal", "padding-vertical", "padding-start", "padding-end",
-      "top", "right", "bottom", "left", "start", "end",
-      "display", "position", "overflow", "z-index", "aspect-ratio", "direction",
-      "flex", "flex-grow", "flex-shrink", "flex-basis", "flex-direction", "flex-wrap",
-      "justify-content", "align-items", "align-self", "align-content",
-      "gap", "row-gap", "column-gap", "order",
-      "grid-template-columns",
-      // Border / background / surface
-      "background", "background-color", "background-image",
-      "border", "border-width", "border-top-width", "border-right-width",
-      "border-bottom-width", "border-left-width",
-      "border-color", "border-top-color", "border-right-color",
-      "border-bottom-color", "border-left-color",
-      "border-radius", "border-top-left-radius", "border-top-right-radius",
-      "border-bottom-right-radius", "border-bottom-left-radius",
-      "border-style",
-      // Visual / effects / transforms
-      "opacity", "visibility", "box-shadow", "filter", "backdrop-filter",
-      "mask-image", "clip-path", "object-fit", "mix-blend-mode",
-      "transform", "transform-origin", "translate", "rotate", "scale", "perspective",
-      // Typography
-      "color", "font-family", "font-size", "font-style", "font-weight",
-      "line-height", "letter-spacing", "word-spacing",
-      "text-align", "text-decoration", "text-decoration-line", "text-transform",
-      "text-overflow", "text-indent", "text-shadow", "white-space",
-      // Animation / transition / pseudo
-      "animation", "animation-name", "animation-duration", "animation-timing-function",
-      "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode",
-      "transition", "transition-property", "transition-duration", "transition-timing-function",
-      "transition-delay",
-      "content", "container-type", "container-name",
-  };
-  return kSupported;
-}
-
 struct RcxHostSSI : ssi::StyleSheetInterface {
   std::unordered_map<std::string, ssi::CssValue> values;
   std::vector<std::string> order;
-  std::string cacheKey() const override { return "rcx-host-v2"; }
+  std::string cacheKey() const override { return "rcx-host-codegen-v1"; }
   bool supports(const std::string& property) const override {
     if (property.rfind("--", 0) == 0) return true;
-    return rcxSupportedProperties().count(ssi::toLower(property)) > 0;
+    return isGeneratedSupportedProperty(ssi::toLower(property));
   }
   void setProperty(const std::string& camelProp, const ssi::CssValue& value) override {
     if (values.find(camelProp) == values.end()) order.push_back(camelProp);
@@ -326,7 +285,7 @@ static const ssi::ElementInfo* buildLineage(const Node& target, std::deque<ssi::
     if (!levelInfo) levelInfo = &makeInfo(nptr, parentInfo);
     parentInfo = levelInfo;
   }
-  // Populate target's descendant subtree so :has() and :nth-child(... of S) can inspect children.
+
   if (includeDescendants && parentInfo && !target.children.empty()) {
     ssi::ElementInfo* tgt = const_cast<ssi::ElementInfo*>(parentInfo);
     std::unordered_map<std::string, int> typeCounts;
@@ -981,6 +940,16 @@ static bool declare(Node& node, const std::string& key, const std::string& word,
     else if (word != "block") return false;
     return true;
   }
+  if (key == "horizontal") {
+    node.horizontal = (word == "true");
+    return false;
+  }
+  if (key == "overflow") {
+    if (word == "hidden") YGNodeStyleSetOverflow(n, YGOverflowHidden);
+    else if (word == "scroll") YGNodeStyleSetOverflow(n, YGOverflowScroll);
+    else if (word == "visible") YGNodeStyleSetOverflow(n, YGOverflowVisible);
+    return false;
+  }
   if (key == "flexDirection" && named(word, YGFlexDirectionToString, direction)) YGNodeStyleSetFlexDirection(n, direction);
   else if (key == "justifyContent" && named(word, YGJustifyToString, justify)) YGNodeStyleSetJustifyContent(n, justify);
   else if (key == "alignItems" && named(word, YGAlignToString, align)) YGNodeStyleSetAlignItems(n, align);
@@ -1432,6 +1401,7 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   if (node.type == "scroll") YGNodeStyleSetOverflow(n, YGOverflowScroll);
   YGNodeStyleSetFlexDirection(n, YGFlexDirectionRow);
   node.flex = false;
+  node.horizontal = false;
   node.grow = 0;
   node.shrink = 1;
   node.basis = -1;
@@ -1485,6 +1455,10 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
       if (chkVal.getBool()) node.state |= ssi::StateChecked;
       else node.state &= static_cast<uint8_t>(~ssi::StateChecked);
     }
+  }
+  if (inlineKeys.count("horizontal")) {
+    auto hVal = props.getProperty(rt, "horizontal");
+    if (hVal.isBool()) node.horizontal = hVal.getBool();
   }
 
   std::vector<std::string> rest;
@@ -1554,7 +1528,7 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   std::string clip = text("clipPath");
   if (clip.rfind("path(", 0) == 0) props.setProperty(rt, "clipPath", jsi::String::createFromUtf8(rt, normalizePathClip(clip)));
   if (!node.flex) {
-    YGNodeStyleSetFlexDirection(n, YGFlexDirectionColumn);
+    YGNodeStyleSetFlexDirection(n, node.type == "scroll" && node.horizontal ? YGFlexDirectionRow : YGFlexDirectionColumn);
     YGNodeStyleSetJustifyContent(n, YGJustifyFlexStart);
     YGNodeStyleSetAlignItems(n, YGAlignStretch);
     YGNodeStyleSetGap(n, YGGutterAll, 0);
@@ -1622,10 +1596,11 @@ void App::dressBoxes(Node& host, jsi::Runtime& rt) {
 }
 
 void App::settle(Node& node) {
+  bool isScroll = (node.type == "scroll");
   for (Node* child : node.children) {
     YGNodeRef n = child->yoga;
-    YGNodeStyleSetFlexGrow(n, node.flex ? child->grow : 0);
-    YGNodeStyleSetFlexShrink(n, node.flex ? child->shrink : 0);
+    YGNodeStyleSetFlexGrow(n, !isScroll && node.flex ? child->grow : 0);
+    YGNodeStyleSetFlexShrink(n, !isScroll && node.flex ? child->shrink : 0);
     if (!node.flex || child->basis < 0) {
       YGNodeStyleSetFlexBasisAuto(n);
     } else if (child->percentBasis) {
@@ -1657,7 +1632,21 @@ void App::place(Node& node) {
     }
     contentWidth += YGNodeLayoutGetPadding(node.yoga, YGEdgeRight);
     contentHeight += YGNodeLayoutGetPadding(node.yoga, YGEdgeBottom);
-    platform_.frame(node.id, YGNodeLayoutGetLeft(node.yoga), YGNodeLayoutGetTop(node.yoga), YGNodeLayoutGetWidth(node.yoga), YGNodeLayoutGetHeight(node.yoga), contentWidth, contentHeight);
+    float fx = YGNodeLayoutGetLeft(node.yoga);
+    float fy = YGNodeLayoutGetTop(node.yoga);
+    float fw = YGNodeLayoutGetWidth(node.yoga);
+    float fh = YGNodeLayoutGetHeight(node.yoga);
+    if (!node.hasFrame || node.lastX != fx || node.lastY != fy || node.lastW != fw || node.lastH != fh ||
+        node.lastContentW != contentWidth || node.lastContentH != contentHeight) {
+      node.hasFrame = true;
+      node.lastX = fx;
+      node.lastY = fy;
+      node.lastW = fw;
+      node.lastH = fh;
+      node.lastContentW = contentWidth;
+      node.lastContentH = contentHeight;
+      platform_.frame(node.id, fx, fy, fw, fh, contentWidth, contentHeight);
+    }
   }
   for (Node* child : node.children) place(*child);
 }

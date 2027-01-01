@@ -68,6 +68,9 @@ public class Host {
   private final Handler background;
   private final ExecutorService loader = Executors.newFixedThreadPool(3);
   private final Set<Integer> scrollers = new HashSet<>();
+  private final Set<Integer> pendingScrolls = new HashSet<>();
+  private boolean scrollFlushScheduled;
+  private final SparseArray<String> skinKeys = new SparseArray<>();
   private final SparseArray<Integer> nodeStates = new SparseArray<>();
   private final java.util.Map<String, Typeface> customFonts = new java.util.HashMap<>();
   private final LruCache<String, Bitmap> images = new LruCache<String, Bitmap>(32 * 1024 * 1024) {
@@ -133,7 +136,7 @@ public class Host {
       Typeface tf = Typeface.createFromAsset(context.getAssets(), path);
       if (tf != null) customFonts.put(key, tf);
     } catch (RuntimeException ignored) {
-      // Font asset missing or unreadable.
+
     }
   }
 
@@ -195,7 +198,7 @@ public class Host {
   }
 
   private void fire(boolean onBackground, int timer) {
-    // The background thread can get here before nativeStart has returned.
+
     if (handle == 0) (onBackground ? background : main).post(() -> fire(onBackground, timer));
     else nativeFire(handle, onBackground, timer);
   }
@@ -249,18 +252,35 @@ public class Host {
   }
 
   private void scrolled(int id) {
-    // The first layout runs inside nativeStart, before handle is set. Try again once it returns.
+
     if (handle == 0) {
       main.post(() -> scrolled(id));
       return;
     }
-    View view = views.get(id);
-    Effects.refresh();
-    if (view == null || !scrollers.contains(id)) return;
-    float width = view.getLayoutParams().width / density;
-    float height = view.getLayoutParams().height / density;
-    String json = "{\"x\":" + view.getScrollX() / density + ",\"y\":" + view.getScrollY() / density + ",\"width\":" + width + ",\"height\":" + height + "}";
-    nativeEvent(handle, id, "scroll".getBytes(StandardCharsets.UTF_8), json.getBytes(StandardCharsets.UTF_8));
+    if (!pendingScrolls.add(id) && scrollFlushScheduled) return;
+    if (scrollFlushScheduled) return;
+    scrollFlushScheduled = true;
+    main.postOnAnimation(this::flushScrolls);
+  }
+
+  private void flushScrolls() {
+    scrollFlushScheduled = false;
+    if (handle == 0 || pendingScrolls.isEmpty()) {
+      pendingScrolls.clear();
+      return;
+    }
+    if (Effects.hasBackdrop()) Effects.refresh();
+    Integer[] ids = pendingScrolls.toArray(new Integer[0]);
+    pendingScrolls.clear();
+    for (int id : ids) {
+      View view = views.get(id);
+      if (view == null || !scrollers.contains(id)) continue;
+      ViewGroup.LayoutParams lp = view.getLayoutParams();
+      float width = (view.getWidth() > 0 ? view.getWidth() : (lp != null && lp.width > 0 ? lp.width : 0)) / density;
+      float height = (view.getHeight() > 0 ? view.getHeight() : (lp != null && lp.height > 0 ? lp.height : 0)) / density;
+      String json = "{\"x\":" + view.getScrollX() / density + ",\"y\":" + view.getScrollY() / density + ",\"width\":" + width + ",\"height\":" + height + "}";
+      nativeEvent(handle, id, "scroll".getBytes(StandardCharsets.UTF_8), json.getBytes(StandardCharsets.UTF_8));
+    }
   }
 
   private void load(Picture view, String src) {
@@ -417,13 +437,40 @@ public class Host {
       }
     };
     applying = true;
-    if (!(view instanceof WebView)) view.setBackground(new Skin(props, density));
+    if (!(view instanceof WebView)) {
+      String skinKey = props.optString("backgroundColor") + "|"
+          + props.optString("backgroundImage") + "|"
+          + props.optString("borderRadius") + "|"
+          + props.optString("borderTopLeftRadius") + "|"
+          + props.optString("borderTopRightRadius") + "|"
+          + props.optString("borderBottomRightRadius") + "|"
+          + props.optString("borderBottomLeftRadius") + "|"
+          + props.optString("borderWidth") + "|"
+          + props.optString("borderTopWidth") + "|"
+          + props.optString("borderRightWidth") + "|"
+          + props.optString("borderBottomWidth") + "|"
+          + props.optString("borderLeftWidth") + "|"
+          + props.optString("borderColor") + "|"
+          + props.optString("borderTopColor") + "|"
+          + props.optString("borderRightColor") + "|"
+          + props.optString("borderBottomColor") + "|"
+          + props.optString("borderLeftColor");
+      if (!skinKey.equals(skinKeys.get(id))) {
+        skinKeys.put(id, skinKey);
+        view.setBackground(new Skin(props, density));
+      }
+    }
     view.setAlpha((float) props.optDouble("opacity", 1));
+    float zIndex = (float) props.optDouble("zIndex", 0);
+    view.setTranslationZ(zIndex * density);
+    boolean clipHidden = "hidden".equals(props.optString("overflow"));
+    if (view instanceof ViewGroup && !(view instanceof ScrollView) && !(view instanceof HorizontalScrollView)) {
+      ((ViewGroup) view).setClipChildren(clipHidden);
+    }
     Effects.set(view, props.optString("transform"), props.optString("clipPath"), props.optString("maskImage"),
-        "hidden".equals(props.optString("overflow")), (float) props.optDouble("borderRadius", 0),
+        clipHidden, (float) props.optDouble("borderRadius", 0),
         props.optString("transformOrigin"), props.optString("boxShadow"),
         props.optString("filter"), props.optString("backdropFilter"));
-    Effects.refresh();
     view.setVisibility("none".equals(props.optString("display")) ? View.GONE : View.VISIBLE);
 
     JSONObject a11yState = props.optJSONObject("accessibilityState");
@@ -441,6 +488,7 @@ public class Host {
     });
     if (view instanceof EditText) view.setOnFocusChangeListener((v, focused) -> setNodeStateFlag(id, STATE_FOCUS, focused));
     if (props.optBoolean("scrollable")) scrollers.add(id);
+    else scrollers.remove(id);
     if (view instanceof ScrollView || view instanceof HorizontalScrollView) {
       boolean wantsHorizontal = props.optBoolean("horizontal", false);
       boolean isHorizontal = view instanceof HorizontalScrollView;
@@ -585,24 +633,53 @@ public class Host {
     if (view.getParent() != null) ((ViewGroup) view.getParent()).removeView(view);
     views.remove(id);
     scrollers.remove(id);
+    pendingScrolls.remove(id);
+    skinKeys.remove(id);
+    nodeStates.remove(id);
   }
 
   void frame(int id, float x, float y, float width, float height, float contentWidth, float contentHeight) {
     View view = views.get(id);
+    if (view == null) return;
     int w = Math.round(width * density);
     int h = Math.round(height * density);
-    boolean resized = view.getLayoutParams() == null || view.getLayoutParams().width != w || view.getLayoutParams().height != h;
-    view.setLayoutParams(new ViewGroup.LayoutParams(w, h));
-    view.setX(x * density);
-    view.setY(y * density);
-    Effects.placed(view);
-    if (view instanceof ScrollView) {
-      container(id).setLayoutParams(new ScrollView.LayoutParams(w, Math.max(h, Math.round(contentHeight * density))));
-    } else if (view instanceof HorizontalScrollView) {
-      container(id).setLayoutParams(new HorizontalScrollView.LayoutParams(Math.max(w, Math.round(contentWidth * density)), h));
+    float px = x * density;
+    float py = y * density;
+    ViewGroup.LayoutParams lp = view.getLayoutParams();
+    boolean resized = lp == null || lp.width != w || lp.height != h;
+    boolean moved = view.getX() != px || view.getY() != py;
+    boolean needsLayout = resized;
+    if (resized) {
+      view.setLayoutParams(new ViewGroup.LayoutParams(w, h));
     }
-    view.requestLayout();
-    if (resized) scrolled(id);
+    if (moved) {
+      view.setX(px);
+      view.setY(py);
+    }
+    if (resized || moved) {
+      Effects.placed(view);
+    }
+    if (view instanceof ScrollView) {
+      ViewGroup content = container(id);
+      int ch = Math.max(h, Math.round(contentHeight * density));
+      ViewGroup.LayoutParams clp = content.getLayoutParams();
+      if (clp == null || clp.width != w || clp.height != ch) {
+        content.setLayoutParams(new ScrollView.LayoutParams(w, ch));
+        needsLayout = true;
+      }
+    } else if (view instanceof HorizontalScrollView) {
+      ViewGroup content = container(id);
+      int cw = Math.max(w, Math.round(contentWidth * density));
+      ViewGroup.LayoutParams clp = content.getLayoutParams();
+      if (clp == null || clp.width != cw || clp.height != h) {
+        content.setLayoutParams(new HorizontalScrollView.LayoutParams(cw, h));
+        needsLayout = true;
+      }
+    }
+    if (needsLayout) {
+      view.requestLayout();
+    }
+    if (resized && (view instanceof ScrollView || view instanceof HorizontalScrollView)) scrolled(id);
   }
 
   float[] measure(int id, float maxWidth) {

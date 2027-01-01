@@ -200,6 +200,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     view.layer.borderWidth = number("borderWidth") ?? 0
     view.layer.borderColor = (color(read("borderColor")) ?? .black).cgColor
     view.alpha = number("opacity") ?? 1
+    view.layer.zPosition = number("zIndex") ?? 0
     view.isHidden = read("display") as? String == "none"
     let hidden = read("overflow") as? String == "hidden"
     if hidden { view.clipsToBounds = true } else if type(of: view) == UIView.self && ident != 0 { view.clipsToBounds = false }
@@ -445,13 +446,19 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
 
   func frame(_ ident: Int32, rect: CGRect, contentSize: CGSize) {
     guard let view = views[ident] else { return }
-    let resized = view.frame.size != rect.size
-    view.transform = .identity
-    view.frame = rect
-    effects[ident]?.apply(to: view)
+    let resized = view.bounds.size != rect.size
+    let moved = view.frame != rect
+    if resized || moved {
+      view.transform = .identity
+      view.frame = rect
+      effects[ident]?.apply(to: view)
+    }
     if let scroll = view as? UIScrollView {
-      scroll.contentSize = CGSize(width: max(rect.width, contentSize.width), height: max(rect.height, contentSize.height))
-      // Deferred so that on first layout the event is queued after background.js has been scheduled.
+      let targetContent = CGSize(width: max(rect.width, contentSize.width), height: max(rect.height, contentSize.height))
+      if scroll.contentSize != targetContent {
+        scroll.contentSize = targetContent
+      }
+
       if resized {
         DispatchQueue.main.async { [weak self] in self?.scrollViewDidScroll(scroll) }
       }
@@ -468,27 +475,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
 final class Press: UITapGestureRecognizer {
   var ident: Int32 = 0
   var state_: ((UInt8) -> Void)?
-
-  override func reset() {
-    super.reset()
-    state_?(0)
-  }
   private var shade: CALayer?
-
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesBegan(touches, with: event)
-    state_?(1)
-  }
-
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesEnded(touches, with: event)
-    state_?(0)
-  }
-
-  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesCancelled(touches, with: event)
-    state_?(0)
-  }
 
   func clear() {
     shade?.removeFromSuperlayer()
@@ -497,6 +484,7 @@ final class Press: UITapGestureRecognizer {
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
     super.touchesBegan(touches, with: event)
+    state_?(1)
     guard let view, shade == nil else { return }
     let layer = CALayer()
     layer.frame = view.bounds
@@ -514,16 +502,19 @@ final class Press: UITapGestureRecognizer {
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     super.touchesEnded(touches, with: event)
+    state_?(0)
     clear()
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
     super.touchesCancelled(touches, with: event)
+    state_?(0)
     clear()
   }
 
   override func reset() {
     super.reset()
+    state_?(0)
     clear()
   }
 }
