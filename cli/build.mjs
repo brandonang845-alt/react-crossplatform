@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url'
 import { css } from './css.mjs'
 import { platformBlocks } from './platform.mjs'
 import { injectKinds } from './spec.mjs'
-import { generateSupportedProps } from './gen-supported-props.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const src = (file) => path.join(root, 'src', file)
@@ -127,7 +126,6 @@ export async function bundleSSR({ entry, modules, dir }) {
 }
 
 export async function bundleNative({ entry, modules, dir }) {
-  await generateSupportedProps()
   await mkdir(dir, { recursive: true })
   await bundleTarget(entry, modules, 'main', path.join(dir, 'main.js'))
   await bundleTarget(entry, modules, 'background', path.join(dir, 'background.js'))

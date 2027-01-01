@@ -27,6 +27,7 @@ import android.util.Base64;
 import android.util.LruCache;
 import android.util.SparseArray;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -260,7 +261,7 @@ public class Host {
     if (!pendingScrolls.add(id) && scrollFlushScheduled) return;
     if (scrollFlushScheduled) return;
     scrollFlushScheduled = true;
-    main.postOnAnimation(this::flushScrolls);
+    Choreographer.getInstance().postFrameCallback(frame -> flushScrolls());
   }
 
   private void flushScrolls() {

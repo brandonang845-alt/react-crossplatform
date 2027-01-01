@@ -1,6 +1,7 @@
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { generateSupportedProps } from './gen-supported-props.mjs'
 import { java } from './generate/java.mjs'
 import { swiftRegistry, swiftSpec } from './generate/swift.mjs'
 import { objcHeader, objcSource } from './generate/objc.mjs'
@@ -22,6 +23,7 @@ const unique = (modules, pick) => [...new Set(modules.flatMap((m) => pick(m.conf
 const xml = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
 export async function androidProject({ framework, out, config, modules }) {
+  await generateSupportedProps()
   const main = path.join(out, 'app/src/main')
   await cp(path.join(framework, 'android/app/src/main'), main, { recursive: true })
   await cp(path.join(framework, 'core'), path.join(out, '../core'), { recursive: true })
@@ -112,6 +114,7 @@ ${dependencies.length ? `\ndependencies {\n${dependencies.map((d) => `  implemen
 }
 
 export async function iosProject({ framework, out, config, modules }) {
+  await generateSupportedProps()
   await cp(path.join(framework, 'ios/Sources'), path.join(out, 'Sources'), { recursive: true })
   await cp(path.join(framework, 'core'), path.join(out, '../core'), { recursive: true })
   const headers = []
