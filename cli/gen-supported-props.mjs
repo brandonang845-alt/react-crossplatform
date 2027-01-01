@@ -154,8 +154,7 @@ export async function generateSupportedProps() {
 
   const all = new Set([...android, ...ios])
 
-  const header = `"
-#pragma once
+  const header = `#pragma once
 
 #include <string>
 #include <unordered_set>
