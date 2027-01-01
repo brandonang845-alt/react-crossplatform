@@ -48,7 +48,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     ])
   }
 
-  override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+  override var preferredStatusBarStyle: UIStatusBarStyle { traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent }
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
@@ -66,6 +66,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
 
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
+    setNeedsStatusBarAppearanceUpdate()
     if started { syncViewportPrefs() }
   }
 
@@ -84,8 +85,12 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
   }
 
   private func bundle(_ name: String) -> String {
-    let url = Bundle.main.url(forResource: name, withExtension: "js")!
-    return try! String(contentsOf: url, encoding: .utf8)
+    guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
+          let content = try? String(contentsOf: url, encoding: .utf8) else {
+      unsupported("missing bundle resource: \(name).js")
+      return ""
+    }
+    return content
   }
 
   func fetchStylesheet(_ url: String) -> String? {
@@ -127,7 +132,12 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
 
   func invoke(_ background: Bool, call: Int32, module: String, method: String, args: String) -> String {
     if module == "$system", method == "openUrl", let url = URL(string: args) {
-      DispatchQueue.main.async { UIApplication.shared.open(url) }
+      let scheme = url.scheme?.lowercased() ?? ""
+      if ["http", "https", "mailto", "tel", "sms"].contains(scheme) {
+        DispatchQueue.main.async { UIApplication.shared.open(url) }
+      } else {
+        unsupported("blocked unsupported URL scheme: \(scheme)")
+      }
       return "[[0,null]]"
     }
     return modules.invoke(background: background, call: call, name: module, method: method, args: args)
@@ -151,11 +161,11 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       web.tag = Int(ident)
       made = web
     case "text":
-      let label = UILabel()
+      let label = Label()
       label.numberOfLines = 0
       made = label
     case "textbox":
-      let field = UITextField()
+      let field = Field()
       field.addAction(UIAction { [weak self, weak field] _ in
         let data = try! JSONSerialization.data(withJSONObject: field?.text ?? "", options: .fragmentsAllowed)
         self?.bridge.event(ident, name: "change", json: String(decoding: data, as: UTF8.self))
@@ -169,9 +179,8 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
   }
 
   private func color(_ value: Any?) -> UIColor? {
-    guard let text = value as? String, let rgba = UInt32(text.dropFirst(), radix: 16) else { return nil }
-    let part = { (shift: UInt32) in CGFloat((rgba >> shift) & 255) / 255 }
-    return UIColor(red: part(24), green: part(16), blue: part(8), alpha: part(0))
+    guard let text = value as? String else { return nil }
+    return parseColor(text)
   }
 
   private func traits(for role: String?) -> UIAccessibilityTraits {
@@ -200,8 +209,34 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     view.layer.borderWidth = number("borderWidth") ?? 0
     view.layer.borderColor = (color(read("borderColor")) ?? .black).cgColor
     view.alpha = number("opacity") ?? 1
-    view.layer.zPosition = number("zIndex") ?? 0
-    view.isHidden = read("display") as? String == "none"
+    view.layer.zPosition = (number("zIndex") ?? 0) + (number("order") ?? 0) * 0.001
+    let one = { (key: String, fallback: String, accepted: [String]) -> String in
+      let value = read(key) as? String ?? fallback
+      if value.isEmpty || value == fallback { return fallback }
+      if accepted.contains(value) { return value }
+      unsupported("unsupported value \(key): \(value)")
+      return fallback
+    }
+    let display = one("display", "flex", ["block", "grid", "none"])
+    let visibility = one("visibility", "visible", ["hidden"])
+    _ = one("overflow", "visible", ["hidden", "scroll"])
+    view.isHidden = display == "none" || visibility == "hidden"
+    let rtl = one("direction", "ltr", ["rtl"]) == "rtl"
+    view.semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+    let blend = read("mixBlendMode") as? String ?? "normal"
+    let blends = ["multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"]
+    if blends.contains(blend) {
+      let parts = blend.split(separator: "-")
+      view.layer.compositingFilter = String(parts[0]) + parts.dropFirst().map { $0.capitalized }.joined() + "BlendMode"
+    } else {
+      view.layer.compositingFilter = nil
+      if blend != "normal" { unsupported("unsupported value mixBlendMode: \(blend)") }
+    }
+    view.layer.sublayers?.filter { $0.name == "rcx-outline" }.forEach { $0.removeFromSuperlayer() }
+    let outlineStyle = read("outlineStyle") as? String ?? "none"
+    let outlineWidth = number("outlineWidth") ?? 3
+    let outlineOffset = number("outlineOffset") ?? 0
+    let outlineColor = color(read("outlineColor")) ?? .black
     let hidden = read("overflow") as? String == "hidden"
     if hidden { view.clipsToBounds = true } else if type(of: view) == UIView.self && ident != 0 { view.clipsToBounds = false }
     let effect = Effects(
@@ -213,7 +248,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       image: read("backgroundImage") as? String ?? "",
       filter: read("filter") as? String ?? "",
       backdrop: read("backdropFilter") as? String ?? "",
-      props: props)
+      read: read)
     effects[ident] = effect
     effect.apply(to: view)
 
@@ -229,10 +264,15 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       if family == "serif", let serif = system.fontDescriptor.withDesign(.serif) { return UIFont(descriptor: serif, size: size) }
       return UIFont(name: family, size: size) ?? system
     }
-    let font = face(number("fontSize") ?? 16, (number("fontWeight") ?? 400) >= 600 ? .semibold : .regular)
+    let weigh = { (value: CGFloat) -> UIFont.Weight in
+      let steps: [UIFont.Weight] = [.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black]
+      return steps[max(0, min(8, Int((value / 100).rounded()) - 1))]
+    }
+    let font = face(number("fontSize") ?? 16, weigh(number("fontWeight") ?? 400))
     let ink = color(read("color")) ?? .black
-    let align = read("textAlign") as? String
-    let alignment: NSTextAlignment = align == "center" ? .center : align == "right" ? .right : .natural
+    let align = one("textAlign", "start", ["left", "center", "right", "end"])
+    _ = one("fontStyle", "normal", ["italic"])
+    let alignment: NSTextAlignment = align == "center" ? .center : align == "right" || (align == "end" && !rtl) ? .right : align == "left" || align == "end" ? .left : .natural
     if let label = view as? UILabel {
       if let runs = read("runs") as? [[String: Any]], !runs.isEmpty {
         let attributed = NSMutableAttributedString()
@@ -240,7 +280,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
           let piece = run["text"] as? String ?? ""
           let runFont = face(
             (run["fontSize"] as? NSNumber).map { CGFloat(truncating: $0) } ?? (number("fontSize") ?? 16),
-            ((run["fontWeight"] as? NSNumber).map { CGFloat(truncating: $0) } ?? (number("fontWeight") ?? 400)) >= 600 ? .semibold : .regular
+            weigh((run["fontWeight"] as? NSNumber).map { CGFloat(truncating: $0) } ?? (number("fontWeight") ?? 400))
           )
           let runColor = color(run["color"]) ?? ink
           var attributes: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: runColor]
@@ -271,9 +311,67 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
         label.attributedText = spaced
       }
     }
+    let inset = { (side: String) -> CGFloat in
+      (number("padding" + side) ?? number("padding") ?? 0) + (number("border" + side + "Width") ?? number("borderWidth") ?? 0)
+    }
+    let insets = UIEdgeInsets(top: inset("Top"), left: inset("Left"), bottom: inset("Bottom"), right: inset("Right"))
+    if let label = view as? Label {
+      label.insets = insets
+      label.setNeedsDisplay()
+    }
+    if let label = view as? UILabel {
+      let space = one("whiteSpace", "normal", ["nowrap", "pre-wrap"])
+      let overflow = one("textOverflow", "clip", ["ellipsis"])
+      label.numberOfLines = space == "nowrap" ? 1 : 0
+      label.lineBreakMode = space != "nowrap" ? .byWordWrapping : overflow == "ellipsis" ? .byTruncatingTail : .byClipping
+      let spacing = number("wordSpacing") ?? 0
+      let indent = number("textIndent") ?? 0
+      let shadow = read("textShadow") as? String ?? "none"
+      let styled = NSMutableAttributedString(attributedString: label.attributedText ?? NSAttributedString(string: ""))
+      let whole = NSRange(location: 0, length: styled.length)
+      if styled.length > 0 {
+        let existing = styled.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let paragraph = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.firstLineHeadIndent = indent
+        paragraph.lineBreakMode = label.lineBreakMode
+        paragraph.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+        styled.addAttribute(.paragraphStyle, value: paragraph, range: whole)
+        if spacing != 0 {
+          let characters = styled.string as NSString
+          for index in 0..<characters.length where characters.character(at: index) == 32 {
+            let kern = (styled.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat) ?? 0
+            styled.addAttribute(.kern, value: kern + spacing, range: NSRange(location: index, length: 1))
+          }
+        }
+        if shadow != "none" && !shadow.isEmpty {
+          var rest = shadow
+          var tint = UIColor.black
+          if let open = rest.range(of: "rgba("), let close = rest.range(of: ")", range: open.upperBound..<rest.endIndex) {
+            let c = rest[open.upperBound..<close.lowerBound].split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if c.count == 4 { tint = UIColor(red: c[0] / 255, green: c[1] / 255, blue: c[2] / 255, alpha: c[3]) }
+            rest.removeSubrange(open.lowerBound..<close.upperBound)
+          }
+          var sizes: [CGFloat] = []
+          for word in rest.split(separator: " ").map(String.init) {
+            if word.hasPrefix("#") { tint = color(word) ?? tint }
+            else if let size = Double(word.replacingOccurrences(of: "px", with: "")) { sizes.append(CGFloat(size)) }
+            else { unsupported("unsupported value textShadow: \(word)") }
+          }
+          if sizes.count >= 2 {
+            let drop = NSShadow()
+            drop.shadowOffset = CGSize(width: sizes[0], height: sizes[1])
+            drop.shadowBlurRadius = sizes.count > 2 ? sizes[2] : 0
+            drop.shadowColor = tint
+            styled.addAttribute(.shadow, value: drop, range: whole)
+          }
+        }
+        label.attributedText = styled
+      }
+    }
     let wantsMultiline = read("multiline") as? Bool == true
     if wantsMultiline, view is UITextField {
-      let area = UITextView(frame: view.frame)
+      let area = TextArea(frame: view.frame)
       area.tag = Int(ident)
       area.delegate = self
       if let parent = view.superview, let idx = parent.subviews.firstIndex(of: view) {
@@ -283,7 +381,7 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       views[ident] = area
       return update(ident, props: json)
     } else if !wantsMultiline, view is UITextView {
-      let field = UITextField(frame: view.frame)
+      let field = Field(frame: view.frame)
       field.addAction(UIAction { [weak self, weak field] _ in
         let data = try! JSONSerialization.data(withJSONObject: field?.text ?? "", options: .fragmentsAllowed)
         self?.bridge.event(ident, name: "change", json: String(decoding: data, as: UTF8.self))
@@ -302,16 +400,24 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       field.font = font
       field.textColor = ink
       field.textAlignment = alignment
-      field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: number("paddingLeft") ?? 0, height: 1))
-      field.leftViewMode = .always
+      if let padded = field as? Field {
+        padded.insets = insets
+        padded.setNeedsLayout()
+      }
     }
     if let area = views[ident] as? UITextView {
       let next = read("value") as? String ?? ""
       if area.text != next { area.text = next }
       area.font = font
+      area.textContainerInset = insets
+      area.textContainer.lineFragmentPadding = 0
       area.textColor = ink
       area.textAlignment = alignment
       area.isEditable = !isDisabled
+      if let textArea = area as? TextArea {
+        textArea.placeholder = read("placeholder") as? String
+        textArea.syncPlaceholder()
+      }
     }
     if read("scrollable") as? Bool == true { scrollers.insert(ident) }
     if let scroll = views[ident] as? UIScrollView {
@@ -320,12 +426,12 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       scroll.alwaysBounceVertical = !horizontal
     }
     if let picture = view as? Picture {
-      let fit = read("objectFit") as? String
+      let fit = one("objectFit", "cover", ["contain", "fill"])
       picture.layer.contentsGravity = fit == "contain" ? .resizeAspect : fit == "fill" ? .resize : .resizeAspectFill
       load(ident, into: picture, source: read("src") as? String ?? "")
     }
     if let web = view as? WKWebView {
-      let js = read("javaScriptEnabled") as? Bool ?? true
+      let js = read("javaScriptEnabled") as? Bool ?? false
       web.configuration.defaultWebpagePreferences.allowsContentJavaScript = js
       let html = read("html") as? String ?? ""
       let src = read("src") as? String ?? ""
@@ -369,7 +475,12 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     let hidden = read("accessibilityElementsHidden") as? Bool ?? false
     let importance = read("importantForAccessibility") as? String
     view.accessibilityElementsHidden = hidden || importance == "no-hide-descendants"
-    _ = read("accessibilityLiveRegion")
+    if let liveRegion = read("accessibilityLiveRegion") as? String,
+       liveRegion == "polite" || liveRegion == "assertive",
+       let spoken = view.accessibilityLabel ?? (view as? UILabel)?.text,
+       !spoken.isEmpty {
+      UIAccessibility.post(notification: .announcement, argument: spoken)
+    }
 
     var combinedTraits = traits(for: read("accessibilityRole") as? String)
     if isDisabled { combinedTraits.insert(.notEnabled) }
@@ -384,18 +495,42 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
       }
     }
 
+    if outlineStyle != "none", let target = views[ident] {
+      let out = outlineOffset + outlineWidth
+      let edge = CAShapeLayer()
+      edge.name = "rcx-outline"
+      let frame = target.bounds.insetBy(dx: -out + outlineWidth / 2, dy: -out + outlineWidth / 2)
+      let corner = min(target.layer.cornerRadius, min(frame.width, frame.height) / 2)
+      edge.path = UIBezierPath(roundedRect: frame, cornerRadius: max(0, corner)).cgPath
+      edge.fillColor = nil
+      edge.strokeColor = outlineColor.cgColor
+      edge.lineWidth = outlineWidth
+      if outlineStyle == "dashed" || outlineStyle == "dotted" {
+        let dash = NSNumber(value: Double(outlineStyle == "dotted" ? outlineWidth : outlineWidth * 3))
+        edge.lineDashPattern = [dash, dash]
+      } else if outlineStyle != "solid" {
+        unsupported("unsupported value outlineStyle: \(outlineStyle)")
+      }
+      target.layer.addSublayer(edge)
+    }
+
     for key in props["unhandled"] as? [String] ?? [] where !seen.contains(key) {
-      NSLog("rcx: ignored key on %@: %@", String(describing: type(of: view)), key)
+      unsupported("\(type(of: view)) does not support style \(key)")
     }
   }
 
   func textViewDidChange(_ textView: UITextView) {
+    (textView as? TextArea)?.syncPlaceholder()
     let ident = Int32(textView.tag)
     let data = try! JSONSerialization.data(withJSONObject: textView.text ?? "", options: .fragmentsAllowed)
     bridge.event(ident, name: "change", json: String(decoding: data, as: UTF8.self))
   }
 
   func scrollViewDidScroll(_ scroll: UIScrollView) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    scroll.layer.sublayers?.filter { $0.name == "rcx-skin" }.forEach { $0.frame = scroll.bounds }
+    CATransaction.commit()
     let ident = Int32(scroll.tag)
     guard scrollers.contains(ident) else { return }
     bridge.event(ident, name: "scroll", json: "{\"x\":\(scroll.contentOffset.x),\"y\":\(scroll.contentOffset.y),\"width\":\(scroll.bounds.width),\"height\":\(scroll.bounds.height)}")
@@ -444,13 +579,23 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
     sources.removeValue(forKey: ident)
   }
 
+  private func fitOutline(_ view: UIView, from old: CGSize) {
+    for case let edge as CAShapeLayer in view.layer.sublayers ?? [] where edge.name == "rcx-outline" {
+      guard let box = edge.path?.boundingBox else { continue }
+      let frame = CGRect(x: box.minX, y: box.minY, width: view.bounds.width + box.width - old.width, height: view.bounds.height + box.height - old.height)
+      edge.path = UIBezierPath(roundedRect: frame, cornerRadius: max(0, min(view.layer.cornerRadius, min(frame.width, frame.height) / 2))).cgPath
+    }
+  }
+
   func frame(_ ident: Int32, rect: CGRect, contentSize: CGSize) {
     guard let view = views[ident] else { return }
     let resized = view.bounds.size != rect.size
     let moved = view.frame != rect
     if resized || moved {
       view.transform = .identity
+      let old = view.bounds.size
       view.frame = rect
+      fitOutline(view, from: old)
       effects[ident]?.apply(to: view)
     }
     if let scroll = view as? UIScrollView {
@@ -467,8 +612,40 @@ final class HostController: UIViewController, RCXViews, UIScrollViewDelegate, WK
 
   func measure(_ ident: Int32, maxWidth: CGFloat) -> CGSize {
     guard let view = views[ident] else { return .zero }
-    let size = view.sizeThatFits(CGSize(width: maxWidth, height: .greatestFiniteMagnitude))
-    return CGSize(width: ceil(size.width), height: ceil(size.height))
+    let insets = (view as? UITextView)?.textContainerInset ?? .zero
+    let horizontal = insets.left + insets.right
+    let size = view.sizeThatFits(CGSize(width: maxWidth + horizontal, height: .greatestFiniteMagnitude))
+    return CGSize(width: ceil(size.width - horizontal), height: ceil(size.height - insets.top - insets.bottom))
+  }
+}
+
+final class Label: UILabel {
+  var insets = UIEdgeInsets.zero
+  var skin: UIImage?
+
+  override func draw(_ rect: CGRect) {
+    skin?.draw(in: bounds)
+    super.draw(rect)
+  }
+
+  override func drawText(in rect: CGRect) {
+    super.drawText(in: rect.inset(by: insets))
+  }
+}
+
+final class Field: UITextField {
+  var insets = UIEdgeInsets.zero
+
+  override func textRect(forBounds bounds: CGRect) -> CGRect {
+    bounds.inset(by: insets)
+  }
+
+  override func editingRect(forBounds bounds: CGRect) -> CGRect {
+    bounds.inset(by: insets)
+  }
+
+  override func placeholderRect(forBounds bounds: CGRect) -> CGRect {
+    bounds.inset(by: insets)
   }
 }
 
@@ -547,6 +724,122 @@ final class BlurView: UIVisualEffectView {
   deinit { animator?.stopAnimation(true) }
 }
 
+private var loggedUnsupported = Set<String>()
+private let unsupportedLock = NSLock()
+
+func unsupported(_ message: String) {
+  unsupportedLock.lock()
+  let shouldLog = loggedUnsupported.insert(message).inserted
+  unsupportedLock.unlock()
+  if shouldLog { NSLog("[rcx] %@", message) }
+}
+
+func splitTopLevel(_ text: String, separator: Character) -> [String] {
+  var parts: [String] = []
+  var current = ""
+  var depth = 0
+  for ch in text {
+    if ch == "(" { depth += 1 }
+    else if ch == ")" && depth > 0 { depth -= 1 }
+    if depth == 0 && ch == separator {
+      parts.append(current.trimmingCharacters(in: .whitespaces))
+      current = ""
+    } else {
+      current.append(ch)
+    }
+  }
+  if !current.isEmpty { parts.append(current.trimmingCharacters(in: .whitespaces)) }
+  return parts
+}
+
+func parseColor(_ raw: String) -> UIColor? {
+  let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  if value.isEmpty { return nil }
+  if value == "transparent" { return .clear }
+  if value.hasPrefix("#") {
+    var full = String(value.dropFirst())
+    if full.count == 3 || full.count == 4 { full = full.map { "\($0)\($0)" }.joined() }
+    if full.count == 6 { full += "ff" }
+    guard full.count == 8, let rgba = UInt32(full, radix: 16) else { return nil }
+    let part = { (shift: UInt32) in CGFloat((rgba >> shift) & 255) / 255 }
+    return UIColor(red: part(24), green: part(16), blue: part(8), alpha: part(0))
+  }
+  if value.hasPrefix("rgb(") || value.hasPrefix("rgba("),
+     let open = value.firstIndex(of: "("),
+     let close = value.lastIndex(of: ")"),
+     close > open {
+    let inner = String(value[value.index(after: open)..<close]).replacingOccurrences(of: "/", with: ",")
+    let rawParts = inner.contains(",") ? inner.split(separator: ",") : inner.split(whereSeparator: { $0 == " " })
+    let parts = rawParts.map { $0.trimmingCharacters(in: .whitespaces) }
+    guard parts.count >= 3,
+          let r = Double(parts[0]),
+          let g = Double(parts[1]),
+          let b = Double(parts[2]) else { return nil }
+    var a = 1.0
+    if parts.count >= 4 {
+      let token = parts[3]
+      if token.hasSuffix("%"), let pct = Double(token.dropLast()) { a = pct / 100.0 }
+      else if let parsed = Double(token) { a = parsed }
+    }
+    return UIColor(
+      red: CGFloat(max(0, min(1, r / 255.0))),
+      green: CGFloat(max(0, min(1, g / 255.0))),
+      blue: CGFloat(max(0, min(1, b / 255.0))),
+      alpha: CGFloat(max(0, min(1, a)))
+    )
+  }
+  switch value {
+  case "black": return .black
+  case "white": return .white
+  case "red": return .red
+  case "green": return .green
+  case "blue": return .blue
+  case "yellow": return .yellow
+  case "cyan": return .cyan
+  case "magenta": return .magenta
+  case "gray", "grey": return .gray
+  case "darkgray", "darkgrey": return .darkGray
+  case "lightgray", "lightgrey": return .lightGray
+  default: return nil
+  }
+}
+
+final class TextArea: UITextView {
+  private let placeholderLabel = UILabel()
+  var placeholder: String? {
+    didSet {
+      placeholderLabel.text = placeholder
+      syncPlaceholder()
+    }
+  }
+
+  override init(frame: CGRect, textContainer: NSTextContainer?) {
+    super.init(frame: frame, textContainer: textContainer)
+    placeholderLabel.numberOfLines = 0
+    placeholderLabel.textColor = .placeholderText
+    placeholderLabel.isUserInteractionEnabled = false
+    addSubview(placeholderLabel)
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let inset = textContainerInset
+    placeholderLabel.font = font
+    placeholderLabel.textAlignment = textAlignment
+    let width = max(0, bounds.width - inset.left - inset.right)
+    let size = placeholderLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    placeholderLabel.frame = CGRect(x: inset.left, y: inset.top, width: width, height: size.height)
+  }
+
+  func syncPlaceholder() {
+    placeholderLabel.isHidden = !(text ?? "").isEmpty || (placeholder ?? "").isEmpty
+  }
+}
+
 struct Effects {
   let transform: String
   let clip: String
@@ -556,7 +849,49 @@ struct Effects {
   let image: String
   let filter: String
   let backdrop: String
-  let props: [String: Any]
+  let background: String?
+  let radius: CGFloat?
+  let cornerRadii: [CGFloat?]
+  let borderWidth: CGFloat?
+  let sideWidths: [CGFloat?]
+  let borderColor: String?
+  let sideColors: [String?]
+  let borderStyle: String?
+  let sideStyles: [String?]
+
+  init(transform: String, clip: String, mask: String, origin: String, shadow: String, image: String, filter: String, backdrop: String, read: (String) -> Any?) {
+    self.transform = transform
+    self.clip = clip
+    self.mask = mask
+    self.origin = origin
+    self.shadow = shadow
+    self.image = image
+    self.filter = filter
+    self.backdrop = backdrop
+    if !shadow.isEmpty && shadow != "none" {
+      let words = shadow.replacingOccurrences(of: "rgba?\\([^)]*\\)", with: " ", options: .regularExpression).split(separator: " ").map(String.init)
+      let lengths = words.filter { $0.range(of: "^-?[0-9]*\\.?[0-9]+(px)?$", options: .regularExpression) != nil }.count
+      let others = words.filter { $0.range(of: "^-?[0-9]*\\.?[0-9]+(px)?$", options: .regularExpression) == nil && !$0.hasPrefix("#") && $0 != "inset" }
+      if !others.isEmpty || lengths < 2 || lengths > 4 { unsupported("unsupported value boxShadow: \(shadow)") }
+    }
+    if !mask.isEmpty && mask != "none" && !mask.hasPrefix("linear-gradient(") { unsupported("unsupported value maskImage: \(mask)") }
+    if !clip.isEmpty && clip != "none" && !clip.contains("(") { unsupported("unsupported value clipPath: \(clip)") }
+    for piece in backdrop.split(separator: ")") where !piece.trimmingCharacters(in: .whitespaces).hasPrefix("blur(") && piece.contains("(") {
+      unsupported("unsupported value backdropFilter: \(piece))")
+    }
+    let sides = ["Top", "Right", "Bottom", "Left"]
+    let corners = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"]
+    let size = { (key: String) -> CGFloat? in (read(key) as? NSNumber).map { CGFloat(truncating: $0) } }
+    background = read("backgroundColor") as? String
+    radius = size("borderRadius")
+    cornerRadii = corners.map { size("border\($0)Radius") }
+    borderWidth = size("borderWidth")
+    sideWidths = sides.map { size("border\($0)Width") }
+    borderColor = read("borderColor") as? String
+    sideColors = sides.map { read("border\($0)Color") as? String }
+    borderStyle = read("borderStyle") as? String
+    sideStyles = sides.map { read("border\($0)Style") as? String }
+  }
 
   func apply(to view: UIView) {
     let size = view.bounds.size
@@ -592,7 +927,7 @@ struct Effects {
       case "skewy": step = CGAffineTransform(a: 1, b: tan(degrees(first) * .pi / 180), c: 0, d: 1, tx: 0, ty: 0)
       case "matrix" where args.count == 6:
         step = CGAffineTransform(a: number(args[0]), b: number(args[1]), c: number(args[2]), d: number(args[3]), tx: number(args[4]), ty: number(args[5]))
-      default: break
+      default: unsupported("unsupported value transform: \(name)")
       }
       result = CATransform3DConcat(CATransform3DMakeAffineTransform(step), result)
     }
@@ -699,6 +1034,7 @@ struct Effects {
       }
       path.close()
     } else {
+      unsupported("unsupported value clipPath: \(name)")
       return nil
     }
     let layer = CAShapeLayer()
@@ -707,18 +1043,8 @@ struct Effects {
     return layer
   }
 
-  private func value(_ key: String) -> CGFloat? {
-    (props[key] as? NSNumber).map { CGFloat(truncating: $0) }
-  }
-
   private func color(_ hex: String) -> UIColor {
-    if !hex.hasPrefix("#") { return .clear }
-    var full = String(hex.dropFirst())
-    if full.count < 5 { full = full.map { "\($0)\($0)" }.joined() }
-    if full.count == 6 { full += "ff" }
-    let rgba = UInt32(full, radix: 16) ?? 0
-    let part = { (shift: UInt32) in CGFloat((rgba >> shift) & 255) / 255 }
-    return UIColor(red: part(24), green: part(16), blue: part(8), alpha: part(0))
+    parseColor(hex) ?? .clear
   }
 
   private func paint(_ view: UIView, _ size: CGSize) {
@@ -739,18 +1065,26 @@ struct Effects {
       view.layer.shadowOpacity = 0
     }
 
-    if type(of: view) != UIView.self || size.width <= 0 || size.height <= 0 { return }
-    let sides = ["Top", "Right", "Bottom", "Left"]
-    let corners = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"]
-    let custom = !image.isEmpty || sides.contains { props["border\($0)Width"] != nil } || corners.contains { props["border\($0)Radius"] != nil }
+    if size.width <= 0 || size.height <= 0 { return }
+    let overlay = view is Picture || view is WKWebView
+    let custom = !image.isEmpty
+      || sideWidths.contains { $0 != nil }
+      || sideStyles.contains { $0 != nil }
+      || cornerRadii.contains { $0 != nil }
+      || borderStyle != nil
+      || (view is Label && (radius ?? 0) > 0)
+    view.layer.sublayers?.filter { $0.name == "rcx-skin" }.forEach { $0.removeFromSuperlayer() }
+    if let label = view as? Label {
+      label.skin = nil
+      label.setNeedsDisplay()
+    }
     if !custom {
-      view.layer.contents = nil
+      if type(of: view) == UIView.self { view.layer.contents = nil }
       return
     }
-    let radius = value("borderRadius") ?? 0
-    let r = corners.map { value("border\($0)Radius") ?? radius }
-    let widths = sides.map { value("border\($0)Width") ?? value("borderWidth") ?? 0 }
-    let inks = sides.map { color(props["border\($0)Color"] as? String ?? props["borderColor"] as? String ?? "#000000ff") }
+    let r = cornerRadii.map { $0 ?? radius ?? 0 }
+    let widths = sideWidths.map { $0 ?? borderWidth ?? 0 }
+    let inks = sideColors.map { color($0 ?? borderColor ?? "#000000ff") }
     let w = size.width
     let h = size.height
     let picture = UIGraphicsImageRenderer(size: size).image { renderer in
@@ -758,9 +1092,11 @@ struct Effects {
       let outer = rounded(CGRect(origin: .zero, size: size), r)
       context.saveGState()
       outer.addClip()
-      color(props["backgroundColor"] as? String ?? "").setFill()
-      outer.fill()
-      drawGradient(context, size)
+      if !overlay {
+        color(background ?? "").setFill()
+        outer.fill()
+        drawGradient(context, size)
+      }
       context.restoreGState()
       let inside = CGRect(x: widths[3], y: widths[0], width: max(0, w - widths[3] - widths[1]), height: max(0, h - widths[0] - widths[2]))
       let ring = rounded(CGRect(origin: .zero, size: size), r)
@@ -776,20 +1112,45 @@ struct Effects {
         [CGPoint(x: w, y: h), CGPoint(x: 0, y: h), d, c],
         [CGPoint(x: 0, y: h), CGPoint(x: 0, y: 0), a, d]
       ]
-      for (index, points) in wedges.enumerated() where widths[index] > 0 {
+      let styles = sideStyles.map { $0 ?? borderStyle ?? "solid" }
+      for (index, points) in wedges.enumerated() where widths[index] > 0 && styles[index] != "none" && styles[index] != "hidden" {
         context.saveGState()
         context.addLines(between: points)
         context.closePath()
         context.clip()
-        inks[index].setFill()
-        ring.fill()
+        let t = widths[index]
+        if styles[index] == "dashed" || styles[index] == "dotted" {
+          let dash = styles[index] == "dotted" ? t : t * 3
+          let middle = CGRect(x: widths[3] / 2, y: widths[0] / 2, width: max(0, w - (widths[3] + widths[1]) / 2), height: max(0, h - (widths[0] + widths[2]) / 2))
+          let line = rounded(middle, r.map { max(0, $0 - t / 2) })
+          line.lineWidth = t
+          line.setLineDash([dash, dash], count: 2, phase: 0)
+          inks[index].setStroke()
+          line.stroke()
+        } else {
+          inks[index].setFill()
+          ring.fill()
+        }
         context.restoreGState()
       }
     }
-    view.backgroundColor = nil
     view.layer.borderWidth = 0
-    view.layer.cornerRadius = 0
-    view.layer.contents = picture.cgImage
+    if !overlay {
+      view.backgroundColor = nil
+      view.layer.cornerRadius = 0
+    }
+    if let label = view as? Label {
+      label.skin = picture
+    } else if type(of: view) == UIView.self {
+      view.layer.contents = picture.cgImage
+    } else {
+      let layer = CALayer()
+      layer.name = "rcx-skin"
+      layer.frame = view.bounds
+      layer.contents = picture.cgImage
+      layer.zPosition = overlay ? 1 : -1
+      view.layer.insertSublayer(layer, at: 0)
+    }
   }
 
   private func rounded(_ rect: CGRect, _ r: [CGFloat]) -> UIBezierPath {
@@ -805,8 +1166,9 @@ struct Effects {
 
   private func drawGradient(_ context: CGContext, _ size: CGSize) {
     let radial = image.hasPrefix("radial-gradient(")
+    if !image.isEmpty && image != "none" && !radial && !image.hasPrefix("linear-gradient(") { unsupported("unsupported value backgroundImage: \(image)") }
     if !radial && !image.hasPrefix("linear-gradient(") { return }
-    var parts = image.dropFirst(16).dropLast().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    var parts = splitTopLevel(String(image.dropFirst(16).dropLast()), separator: ",")
     var angle: CGFloat = 180
     var center = CGPoint(x: size.width / 2, y: size.height / 2)
     if radial, let head = parts.first, head.contains("at ") {
@@ -814,7 +1176,7 @@ struct Effects {
       if let x = point.first { center.x = position(x, size.width) }
       if point.count > 1 { center.y = position(point[1], size.height) }
     }
-    if let head = parts.first, !head.hasPrefix("#"), !head.hasPrefix("transparent") {
+    if let head = parts.first, !head.hasPrefix("#"), !head.hasPrefix("transparent"), !head.hasPrefix("rgb("), !head.hasPrefix("rgba(") {
       if head.hasSuffix("deg") { angle = number(head) }
       if head == "to top" { angle = 0 }
       if head == "to right" { angle = 90 }
@@ -840,7 +1202,7 @@ struct Effects {
   private func gradientLayer(_ size: CGSize) -> CAGradientLayer? {
     let prefix = "linear-gradient("
     if !mask.hasPrefix(prefix) || size.width <= 0 || size.height <= 0 { return nil }
-    var parts = mask.dropFirst(prefix.count).dropLast().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    var parts = splitTopLevel(String(mask.dropFirst(prefix.count).dropLast()), separator: ",")
     guard let head = parts.first else { return nil }
     var angle: CGFloat = 180
     if head.hasPrefix("to ") {

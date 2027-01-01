@@ -8,6 +8,8 @@ const UPDATE = 1
 const INSERT = 2
 const REMOVE = 3
 
+const ALLOWED_URL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:'])
+
 let ops = []
 let nextId = 1
 let priority = NoEventPriority
@@ -16,6 +18,12 @@ const live = new Map()
 function element(type) {
   if (type.startsWith('rcx-')) return type.slice(4)
   throw new Error(`<${type}> only works on web`)
+}
+
+function isAllowedUrl(href) {
+  if (typeof href !== 'string') return false
+  const match = href.trim().match(/^([a-z][a-z0-9+.-]*:)/i)
+  return Boolean(match && ALLOWED_URL_SCHEMES.has(match[1].toLowerCase()))
 }
 
 function press(props) {
@@ -28,7 +36,7 @@ function press(props) {
   }
   props.onPress?.(event)
   props.onClick?.(event)
-  if (!event.defaultPrevented && /^[a-z][a-z0-9+.-]*:/i.test(props.href)) globalThis.__rcxOpenUrl?.(props.href)
+  if (!event.defaultPrevented && isAllowedUrl(props.href)) globalThis.__rcxOpenUrl?.(props.href.trim())
 }
 
 function extractText(children) {
@@ -64,10 +72,12 @@ function encode(props) {
   } = props
   const resolvedText = text !== undefined ? text : href !== undefined && props.children !== undefined ? extractText(props.children) : undefined
   flushPendingStylesheets()
+  const style = normalizeInlineStyle(props.style)
   return {
     id: props.id,
     className: props.className,
-    ...normalizeInlineStyle(props.style),
+    ...style,
+    styled: Object.keys(style ?? {}),
     text: resolvedText,
     runs,
     href,
@@ -94,6 +104,16 @@ function encode(props) {
   }
 }
 
+function safeParseJson(json) {
+  if (typeof json !== 'string' || !json.length) return undefined
+  try {
+    return JSON.parse(json)
+  } catch (error) {
+    globalThis.__rcxLog?.(`invalid event payload: ${error?.message ?? error}`)
+    return undefined
+  }
+}
+
 const insert = (parent, child, before) => ops.push([INSERT, parent.id, child.id, before?.id ?? 0])
 const remove = (parent, child) => ops.push([REMOVE, parent.id, child.id])
 const none = () => {}
@@ -106,7 +126,8 @@ const reconciler = Reconciler({
   supportsMutation: true,
   supportsPersistence: false,
   supportsHydration: false,
-  supportsMicrotasks: false,
+  supportsMicrotasks: true,
+  scheduleMicrotask: typeof queueMicrotask === 'function' ? queueMicrotask : (fn) => Promise.resolve().then(fn),
   isPrimaryRenderer: true,
   noTimeout: -1,
   scheduleTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -160,8 +181,9 @@ const reconciler = Reconciler({
   prepareForCommit: () => null,
   resetAfterCommit() {
     if (!ops.length) return
-    globalThis.__rcxCommit(JSON.stringify(ops))
+    const batch = ops
     ops = []
+    globalThis.__rcxCommit(JSON.stringify(batch))
   },
   preparePortalMount: none,
   setCurrentUpdatePriority: (next) => (priority = next),
@@ -201,14 +223,23 @@ export function render(App) {
     const props = live.get(id)?.props
     if (!props) return
     priority = 2
-    if (name === 'press' && !props.disabled && !props.accessibilityState?.disabled) {
-      press(props)
+    try {
+      if (name === 'press' && !props.disabled && !props.accessibilityState?.disabled) {
+        press(props)
+      } else if (name === 'scroll') {
+        const payload = safeParseJson(json)
+        if (payload !== undefined) props.onScroll?.(payload)
+      } else if (name === 'change') {
+        const payload = safeParseJson(json)
+        if (payload !== undefined) props.onChange?.(payload)
+      } else if (name === 'load') {
+        const payload = safeParseJson(json)
+        if (payload !== undefined) props.onLoad?.(payload)
+      }
+    } finally {
+      priority = NoEventPriority
+      reconciler.flushSyncWork()
     }
-    if (name === 'scroll') props.onScroll?.(JSON.parse(json))
-    if (name === 'change') props.onChange?.(JSON.parse(json))
-    if (name === 'load') props.onLoad?.(JSON.parse(json))
-    priority = NoEventPriority
-    reconciler.flushSyncWork()
   }
   reconciler.updateContainerSync(createElement(App), root, null, null)
   reconciler.flushSyncWork()

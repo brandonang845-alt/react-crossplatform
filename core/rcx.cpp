@@ -1,5 +1,4 @@
 #include "rcx.h"
-#include "generated_supported_props.hpp"
 #include "svg_path.hpp"
 #include <algorithm>
 #include <cctype>
@@ -7,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <deque>
+#include <sstream>
 #include <unordered_set>
 #include <hermes/hermes.h>
 
@@ -14,7 +14,7 @@ namespace jsi = facebook::jsi;
 
 namespace rcx {
 
-static void dressText(jsi::Runtime& rt, jsi::Object& props);
+static void dressText(jsi::Runtime& rt, jsi::Object& props, std::unordered_set<std::string>& used);
 static void applyFilter(jsi::Runtime& rt, jsi::Object& props, const std::string& filter);
 
 SharedBuffer::SharedBuffer(size_t size) : bytes_(size, 0) {}
@@ -173,10 +173,6 @@ struct RcxHostSSI : ssi::StyleSheetInterface {
   std::unordered_map<std::string, ssi::CssValue> values;
   std::vector<std::string> order;
   std::string cacheKey() const override { return "rcx-host-codegen-v1"; }
-  bool supports(const std::string& property) const override {
-    if (property.rfind("--", 0) == 0) return true;
-    return isGeneratedSupportedProperty(ssi::toLower(property));
-  }
   void setProperty(const std::string& camelProp, const ssi::CssValue& value) override {
     if (values.find(camelProp) == values.end()) order.push_back(camelProp);
     values[camelProp] = value;
@@ -517,7 +513,14 @@ void App::install(jsi::Runtime& runtime, bool background) {
     return jsi::Value::undefined();
   });
   define("__rcxOpenUrl", 1, [this](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t) {
-    platform_.invoke(false, 0, "$system", "openUrl", args[0].toString(rt).utf8(rt));
+    std::string url = args[0].toString(rt).utf8(rt);
+    std::string lower = ssi::toLower(ssi::trim(url));
+    if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0 ||
+        lower.rfind("mailto:", 0) == 0 || lower.rfind("tel:", 0) == 0 || lower.rfind("sms:", 0) == 0) {
+      platform_.invoke(false, 0, "$system", "openUrl", url);
+    } else {
+      platform_.log("blocked unsupported URL scheme: " + url);
+    }
     return jsi::Value::undefined();
   });
   define("__rcxLoadStylesheet", 1, [this, background](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t) {
@@ -799,7 +802,8 @@ void App::apply(const std::string& json, bool background) {
         style(node, rt, object);
         node.props = source;
         if (classes != node.classes || attributes != node.attributes) dirty.insert(node.parent ? node.parent->id : id);
-        platform_.update(id, stringify.call(rt, object).asString(rt).utf8(rt));
+        std::string resolvedJson = stringify.call(rt, object).asString(rt).utf8(rt);
+        platform_.update(id, resolvedJson);
         if (YGNodeHasMeasureFunc(node.yoga)) YGNodeMarkDirty(node.yoga);
       } else {
         auto parent = nodes_.find(number(1));
@@ -873,6 +877,36 @@ static bool declare(Node& node, const std::string& key, const std::string& word,
   YGNodeRef n = node.yoga;
   bool percent = parsePercent(word, number);
   bool length = isNumber || percent;
+
+  if (key == "aspectRatio") {
+    if (word == "auto") return true;
+    float ratio = number;
+    if (!isNumber) {
+      char* end = nullptr;
+      ratio = std::strtof(word.c_str(), &end);
+      if (end == word.c_str()) return false;
+      while (*end == ' ') end++;
+      if (*end == '/') {
+        float below = std::strtof(end + 1, &end);
+        if (below <= 0) return false;
+        ratio /= below;
+      }
+      if (*end != '\0') return false;
+    }
+    if (ratio <= 0) return false;
+    YGNodeStyleSetAspectRatio(n, ratio);
+    return true;
+  }
+  if (key == "order") {
+    if (!isNumber) return false;
+    node.order = static_cast<int>(number);
+    return false;
+  }
+  if (key == "direction") {
+    if (word == "rtl") YGNodeStyleSetDirection(n, YGDirectionRTL);
+    else if (word == "ltr") YGNodeStyleSetDirection(n, YGDirectionLTR);
+    return false;
+  }
 
   auto size = [&](const char* name, auto points, auto relative) {
     if (key != name || !(length || word == "auto")) return false;
@@ -1110,12 +1144,20 @@ static double seconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void App::animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& resolved, const ssi::Viewport& vp) {
+void App::animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& resolved, const ssi::Viewport& vp, std::unordered_set<std::string>& used) {
   node.moving = false;
+  if (vp.prefersReducedMotion) {
+    node.tweens.clear();
+    node.goals.clear();
+    node.shown.clear();
+    return;
+  }
   double now = seconds();
   auto read = [&](const char* key) {
     auto it = resolved.find(key);
-    return it == resolved.end() ? std::string() : it->second.raw;
+    if (it == resolved.end()) return std::string();
+    used.insert(key);
+    return it->second.raw;
   };
   std::string animation = read("animation");
   if (animation != node.animation) {
@@ -1144,9 +1186,10 @@ void App::animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& re
       resolved[key] = value;
     }
   }
+  std::string transition = read("transition");
   if (!node.parent) return;
   std::vector<Timing> transitions;
-  for (const auto& item : splitOutside(read("transition"), ',')) transitions.push_back(parseTiming(item));
+  for (const auto& item : splitOutside(transition, ',')) transitions.push_back(parseTiming(item));
   for (auto& [key, value] : resolved) {
     const Timing* timing = nullptr;
     for (const auto& candidate : transitions) {
@@ -1198,7 +1241,7 @@ void App::tick() {
   if (!moving.empty()) layout();
 }
 
-static void dressText(jsi::Runtime& rt, jsi::Object& props) {
+static void dressText(jsi::Runtime& rt, jsi::Object& props, std::unordered_set<std::string>& used) {
   auto read = [&](jsi::Object& object, const char* key) {
     auto value = object.getProperty(rt, key);
     return value.isString() ? value.asString(rt).utf8(rt) : std::string();
@@ -1221,6 +1264,7 @@ static void dressText(jsi::Runtime& rt, jsi::Object& props) {
     }
   };
   rewrite(props);
+  used.insert("textTransform");
   auto runs = props.getProperty(rt, "runs");
   if (runs.isObject()) {
     auto list = runs.asObject(rt).asArray(rt);
@@ -1240,12 +1284,13 @@ static void dressText(jsi::Runtime& rt, jsi::Object& props) {
     if (!value.isUndefined()) run.setProperty(rt, key, value);
   }
   if (!decoration.empty()) run.setProperty(rt, "textDecorationLine", jsi::String::createFromUtf8(rt, decoration));
+  used.insert({"textDecoration", "textDecorationLine", "letterSpacing", "fontStyle"});
   jsi::Array list(rt, 1);
   list.setValueAtIndex(rt, 0, run);
   props.setProperty(rt, "runs", list);
 }
 
-static void applyFilter(jsi::Runtime& rt, jsi::Object& props, const std::string& filter) {
+static void applyFilter(jsi::Runtime& rt, jsi::Object& props, const std::string& filter, std::vector<std::string>& invalid) {
   if (filter.empty() || filter == "none") return;
   auto names = props.getPropertyNames(rt);
   for (size_t i = 0; i < names.size(rt); i++) {
@@ -1266,12 +1311,25 @@ static void applyFilter(jsi::Runtime& rt, jsi::Object& props, const std::string&
       double amount = std::strtod(step.c_str() + open + 1, &end);
       if (end == step.c_str() + open + 1) amount = 1;
       if (*end == '%') amount /= 100;
+      if (name != "opacity" && name != "brightness" && name != "contrast" && name != "saturate" && name != "sepia" && name != "grayscale" && name != "invert" && name != "blur") invalid.push_back("filter " + name);
       if (name == "opacity") channel[3] *= amount;
       double grey = 0.2126 * channel[0] + 0.7152 * channel[1] + 0.0722 * channel[2];
+      double r = channel[0], g = channel[1], b = channel[2];
       for (int k = 0; k < 3; k++) {
         if (name == "brightness") channel[k] *= amount;
+        if (name == "contrast") channel[k] = (channel[k] - 0.5) * amount + 0.5;
+        if (name == "saturate") channel[k] = grey + (channel[k] - grey) * amount;
         if (name == "grayscale") channel[k] += (grey - channel[k]) * amount;
         if (name == "invert") channel[k] += (1 - 2 * channel[k]) * amount;
+      }
+      if (name == "sepia") {
+        double t = std::max(0.0, std::min(1.0, amount));
+        double sr = std::min(1.0, 0.393 * r + 0.769 * g + 0.189 * b);
+        double sg = std::min(1.0, 0.349 * r + 0.686 * g + 0.168 * b);
+        double sb = std::min(1.0, 0.272 * r + 0.534 * g + 0.131 * b);
+        channel[0] = r + (sr - r) * t;
+        channel[1] = g + (sg - g) * t;
+        channel[2] = b + (sb - b) * t;
       }
     }
     std::string out = "#";
@@ -1313,13 +1371,90 @@ void App::dressPseudo(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   edge(list.size(rt) - 1, "", after);
 }
 
-static float evaluateLength(const std::string& raw, float base, float width, float height) {
+static float evaluateLength(const std::string& raw, float base, float width, float height, float rootFontSize = 16.0f);
+
+struct CalcParser {
+  const std::string& expr;
+  size_t pos = 0;
+  float base;
+  float width;
+  float height;
+  float rootFontSize;
+
+  void skipSpaces() {
+    while (pos < expr.size() && std::isspace(static_cast<unsigned char>(expr[pos]))) pos++;
+  }
+
+  float parseExpression() {
+    float left = parseTerm();
+    while (true) {
+      skipSpaces();
+      if (pos >= expr.size()) break;
+      char op = expr[pos];
+      if (op != '+' && op != '-') break;
+      pos++;
+      float right = parseTerm();
+      left = op == '+' ? (left + right) : (left - right);
+    }
+    return left;
+  }
+
+  float parseTerm() {
+    float left = parseFactor();
+    while (true) {
+      skipSpaces();
+      if (pos >= expr.size()) break;
+      char op = expr[pos];
+      if (op != '*' && op != '/') break;
+      pos++;
+      float right = parseFactor();
+      left = op == '*' ? (left * right) : (right != 0.0f ? left / right : 0.0f);
+    }
+    return left;
+  }
+
+  float parseFactor() {
+    skipSpaces();
+    if (pos >= expr.size()) return 0.0f;
+    if (expr[pos] == '(') {
+      pos++;
+      float val = parseExpression();
+      skipSpaces();
+      if (pos < expr.size() && expr[pos] == ')') pos++;
+      return val;
+    }
+    if (expr[pos] == '-' || expr[pos] == '+') {
+      char sign = expr[pos++];
+      float val = parseFactor();
+      return sign == '-' ? -val : val;
+    }
+    size_t start = pos;
+    while (pos < expr.size() && (std::isdigit(static_cast<unsigned char>(expr[pos])) || expr[pos] == '.')) pos++;
+    if (pos == start) return 0.0f;
+    float number = std::strtof(expr.substr(start, pos - start).c_str(), nullptr);
+    size_t unitStart = pos;
+    while (pos < expr.size() && (std::isalpha(static_cast<unsigned char>(expr[pos])) || expr[pos] == '%')) pos++;
+    std::string unit = ssi::toLower(expr.substr(unitStart, pos - unitStart));
+    if (unit == "%") return base * number / 100.0f;
+    if (unit == "vw") return width * number / 100.0f;
+    if (unit == "vh") return height * number / 100.0f;
+    if (unit == "rem" || unit == "em") return number * rootFontSize;
+    return number;
+  }
+};
+
+static float evaluateLength(const std::string& raw, float base, float width, float height, float rootFontSize) {
   std::string value = ssi::trim(raw);
   size_t open = value.find('(');
-  if (open != std::string::npos) {
-    std::string name = value.substr(0, open);
+  if (open != std::string::npos && value.back() == ')') {
+    std::string name = ssi::toLower(ssi::trim(value.substr(0, open)));
+    std::string inner = value.substr(open + 1, value.size() - open - 2);
+    if (name == "calc") {
+      CalcParser parser{inner, 0, base, width, height, rootFontSize};
+      return parser.parseExpression();
+    }
     std::vector<float> args;
-    for (const auto& part : splitOutside(value.substr(open + 1, value.size() - open - 2), ',')) args.push_back(evaluateLength(part, base, width, height));
+    for (const auto& part : splitOutside(inner, ',')) args.push_back(evaluateLength(part, base, width, height, rootFontSize));
     if (args.empty()) return 0;
     if (name == "clamp" && args.size() == 3) return std::max(args[0], std::min(args[1], args[2]));
     if (name == "max") return *std::max_element(args.begin(), args.end());
@@ -1327,11 +1462,11 @@ static float evaluateLength(const std::string& raw, float base, float width, flo
   }
   char* end = nullptr;
   float number = std::strtof(value.c_str(), &end);
-  std::string unit = end;
-  if (unit == "%") return base * number / 100;
-  if (unit == "vw") return width * number / 100;
-  if (unit == "vh") return height * number / 100;
-  if (unit == "rem" || unit == "em") return number * 16;
+  std::string unit = ssi::toLower(end ? end : "");
+  if (unit == "%") return base * number / 100.0f;
+  if (unit == "vw") return width * number / 100.0f;
+  if (unit == "vh") return height * number / 100.0f;
+  if (unit == "rem" || unit == "em") return number * rootFontSize;
   return number;
 }
 
@@ -1341,22 +1476,52 @@ bool App::adjust(Node& node) {
   float inner = YGNodeLayoutGetWidth(n) - YGNodeLayoutGetPadding(n, YGEdgeLeft) - YGNodeLayoutGetPadding(n, YGEdgeRight) - YGNodeLayoutGetBorder(n, YGEdgeLeft) - YGNodeLayoutGetBorder(n, YGEdgeRight);
   std::vector<float> widths;
   std::vector<float> shares;
+  float rootPx = stylesheet_.rootFontSize > 0.0f ? stylesheet_.rootFontSize : 16.0f;
   for (const auto& track : splitOutside(node.columns, ' ')) {
     int repeat = 1;
     std::string body = track;
-    if (track.rfind("repeat(", 0) == 0) {
-      repeat = std::atoi(track.c_str() + 7);
+    if (track.rfind("repeat(", 0) == 0 && track.back() == ')') {
       size_t comma = track.find(',');
       if (comma == std::string::npos) continue;
-      body = track.substr(comma + 1, track.size() - comma - 2);
+      std::string countToken = ssi::toLower(ssi::trim(track.substr(7, comma - 7)));
+      body = ssi::trim(track.substr(comma + 1, track.size() - comma - 2));
+      if (countToken == "auto-fill" || countToken == "auto-fit") {
+        std::string sample = body;
+        if (sample.rfind("minmax(", 0) == 0 && sample.back() == ')') {
+          auto mm = splitOutside(sample.substr(7, sample.size() - 8), ',');
+          if (!mm.empty()) sample = ssi::trim(mm[0]);
+        }
+        float minCol = std::max(1.0f, evaluateLength(sample, inner, width_, height_, rootPx));
+        repeat = std::max(1, static_cast<int>(std::floor((inner + node.gap) / (minCol + node.gap))));
+      } else {
+        repeat = std::max(1, std::atoi(countToken.c_str()));
+      }
     }
     for (int i = 0; i < repeat; i++) {
       for (const auto& word : splitOutside(body, ' ')) {
+        if (word.rfind("minmax(", 0) == 0 && word.back() == ')') {
+          auto mm = splitOutside(word.substr(7, word.size() - 8), ',');
+          if (mm.size() == 2) {
+            std::string lo = ssi::trim(mm[0]);
+            std::string hi = ssi::trim(mm[1]);
+            char* end = nullptr;
+            float hiNum = std::strtof(hi.c_str(), &end);
+            bool hiShare = end && std::string(end) == "fr";
+            if (hiShare) {
+              shares.push_back(hiNum);
+              widths.push_back(0);
+            } else {
+              shares.push_back(0);
+              widths.push_back(std::max(evaluateLength(lo, inner, width_, height_, rootPx), evaluateLength(hi, inner, width_, height_, rootPx)));
+            }
+            continue;
+          }
+        }
         char* end = nullptr;
         float number = std::strtof(word.c_str(), &end);
-        bool share = std::string(end) == "fr" || word == "auto";
+        bool share = (end && std::string(end) == "fr") || word == "auto";
         shares.push_back(share ? (word == "auto" ? 1 : number) : 0);
-        widths.push_back(share ? 0 : evaluateLength(word, inner, width_, height_));
+        widths.push_back(share ? 0 : evaluateLength(word, inner, width_, height_, rootPx));
       }
     }
   }
@@ -1379,7 +1544,7 @@ bool App::adjust(Node& node) {
     for (const auto& [key, raw] : child->sizes) {
       bool horizontal = key.find("idth") != std::string::npos;
       float base = horizontal ? inner : YGNodeLayoutGetHeight(n);
-      float value = evaluateLength(raw, base, width_, height_);
+      float value = evaluateLength(raw, base, width_, height_, rootPx);
       if (key == "width") YGNodeStyleSetWidth(child->yoga, value);
       else if (key == "height") YGNodeStyleSetHeight(child->yoga, value);
       else if (key == "minWidth") YGNodeStyleSetMinWidth(child->yoga, value);
@@ -1409,6 +1574,7 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   node.columns.clear();
   node.sizes.clear();
   node.gap = 0;
+  node.order = 0;
 
   std::unordered_set<std::string> inlineKeys;
   auto names = props.getPropertyNames(rt);
@@ -1462,6 +1628,14 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   }
 
   std::vector<std::string> rest;
+  std::unordered_set<std::string> used{"containerName", "containerType"};
+  std::unordered_set<std::string> styled;
+  if (node.pseudo != ssi::PseudoElement::None) used.insert("content");
+  auto inlined = props.getProperty(rt, "styled");
+  if (inlined.isObject()) {
+    auto list = inlined.asObject(rt).asArray(rt);
+    for (size_t i = 0; i < list.size(rt); i++) styled.insert(list.getValueAtIndex(rt, i).asString(rt).utf8(rt));
+  }
   if (!stylesheet_.rules.empty()) {
     std::deque<ssi::ElementInfo> arena;
     const ssi::ElementInfo* targetInfo = buildLineage(node.pseudo == ssi::PseudoElement::None || !node.parent ? node : *node.parent, arena, stylesheet_.hasRelationalSelectors);
@@ -1470,7 +1644,8 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
     RcxHostSSI hostSsi;
     if (targetInfo) ssi::resolve(stylesheet_, *targetInfo, hostSsi, vp, node.pseudo);
     auto resolved = std::move(hostSsi.values);
-    if (targetInfo) animate(node, resolved, vp);
+    if (targetInfo) animate(node, resolved, vp, used);
+    for (const auto& entry : resolved) styled.insert(entry.first);
     std::vector<std::string> applyOrder;
     std::unordered_set<std::string> seenKeys;
     applyOrder.reserve(resolved.size());
@@ -1516,15 +1691,52 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
     return value.isString() ? value.asString(rt).utf8(rt) : std::string();
   };
   if (text("display") == "grid") {
+    used.insert({"display", "gridTemplateColumns"});
     node.flex = true;
     YGNodeStyleSetFlexWrap(n, YGWrapWrap);
     node.columns = text("gridTemplateColumns");
   }
   for (const char* key : {"width", "height", "minWidth", "minHeight", "maxWidth", "maxHeight"}) {
     std::string raw = text(key);
-    if (raw.rfind("min(", 0) == 0 || raw.rfind("max(", 0) == 0 || raw.rfind("clamp(", 0) == 0) node.sizes[key] = raw;
+    if (raw.rfind("min(", 0) == 0 || raw.rfind("max(", 0) == 0 || raw.rfind("clamp(", 0) == 0 || raw.rfind("calc(", 0) == 0) {
+      node.sizes[key] = raw;
+      used.insert(key);
+    }
   }
-  applyFilter(rt, props, text("filter"));
+  auto individual = [&](const char* key) {
+    auto value = props.getProperty(rt, key);
+    std::string raw;
+    if (value.isString()) raw = value.asString(rt).utf8(rt);
+    else if (value.isNumber()) {
+      std::ostringstream out;
+      out << value.asNumber();
+      raw = out.str();
+    }
+    if (raw.empty() || raw == "none") {
+      used.insert(key);
+      return std::string();
+    }
+    used.insert(key);
+    std::string joined;
+    std::istringstream words(raw);
+    for (std::string word; words >> word;) joined += (joined.empty() ? "" : ", ") + word;
+    return std::string(key) + "(" + joined + ") ";
+  };
+  std::string moves = individual("translate");
+  moves += individual("rotate");
+  moves += individual("scale");
+  if (!moves.empty()) {
+    std::string base = text("transform");
+    if (base != "none") moves += base;
+    props.setProperty(rt, "transform", jsi::String::createFromUtf8(rt, moves));
+  }
+  if (!text("WebkitBackdropFilter").empty() || !text("webkitBackdropFilter").empty()) {
+    const char* prefixed = text("WebkitBackdropFilter").empty() ? "webkitBackdropFilter" : "WebkitBackdropFilter";
+    if (text("backdropFilter").empty()) props.setProperty(rt, "backdropFilter", jsi::String::createFromUtf8(rt, text(prefixed)));
+    used.insert(prefixed);
+  }
+  std::vector<std::string> invalid;
+  applyFilter(rt, props, text("filter"), invalid);
   std::string clip = text("clipPath");
   if (clip.rfind("path(", 0) == 0) props.setProperty(rt, "clipPath", jsi::String::createFromUtf8(rt, normalizePathClip(clip)));
   if (!node.flex) {
@@ -1541,8 +1753,19 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   }
   if (node.type == "text") {
     if (node.pseudo == ssi::PseudoElement::None) dressPseudo(node, rt, props);
-    dressText(rt, props);
+    dressText(rt, props, used);
   }
+  bool holdsText = node.type == "text" || node.type == "textbox";
+  rest.erase(std::remove_if(rest.begin(), rest.end(), [&](const std::string& key) {
+    if (!styled.count(key) || used.count(key) || key.rfind("--", 0) == 0) return true;
+    std::string kebab;
+    for (char c : key) {
+      if (std::isupper(static_cast<unsigned char>(c))) kebab += '-';
+      kebab += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return !holdsText && ssi::isInheritableProperty(kebab);
+  }), rest.end());
+  rest.insert(rest.end(), invalid.begin(), invalid.end());
   jsi::Array unhandled(rt, rest.size());
   for (size_t i = 0; i < rest.size(); i++) unhandled.setValueAtIndex(rt, i, jsi::String::createFromUtf8(rt, rest[i]));
   props.setProperty(rt, "unhandled", unhandled);
@@ -1597,6 +1820,16 @@ void App::dressBoxes(Node& host, jsi::Runtime& rt) {
 
 void App::settle(Node& node) {
   bool isScroll = (node.type == "scroll");
+  std::vector<Node*> ordered = node.children;
+  std::stable_sort(ordered.begin(), ordered.end(), [](const Node* a, const Node* b) { return a->order < b->order; });
+  bool moved = false;
+  for (size_t i = 0; i < ordered.size(); i++) {
+    if (YGNodeGetChild(node.yoga, i) != ordered[i]->yoga) moved = true;
+  }
+  if (moved) {
+    YGNodeRemoveAllChildren(node.yoga);
+    for (size_t i = 0; i < ordered.size(); i++) YGNodeInsertChild(node.yoga, ordered[i]->yoga, i);
+  }
   for (Node* child : node.children) {
     YGNodeRef n = child->yoga;
     YGNodeStyleSetFlexGrow(n, !isScroll && node.flex ? child->grow : 0);

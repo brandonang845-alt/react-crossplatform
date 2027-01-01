@@ -79,6 +79,7 @@ public class Host {
   };
   private volatile long handle;
   private boolean applying;
+  private final Set<View> blended = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
   public final Box root;
 
   public Host(Activity context) {
@@ -138,6 +139,92 @@ public class Host {
     }
   }
 
+  private static final Set<String> loggedUnsupported = java.util.Collections.synchronizedSet(new HashSet<>());
+
+  static void unsupported(String message) {
+    if (loggedUnsupported.add(message)) {
+      android.util.Log.w("rcx", message);
+    }
+  }
+
+  private static String one(JSONObject props, String key, String fallback, String... accepted) {
+    String value = props.optString(key, fallback);
+    if (value.isEmpty() || value.equals(fallback)) return fallback;
+    for (String option : accepted) {
+      if (option.equals(value)) return value;
+    }
+    unsupported("unsupported value " + key + ": " + value);
+    return fallback;
+  }
+
+  private float length(JSONObject props, String key) {
+    if (!props.has(key) || "normal".equals(props.optString(key))) return 0;
+    double value = props.optDouble(key);
+    if (Double.isNaN(value)) unsupported("unsupported value " + key + ": " + props.optString(key));
+    return Double.isNaN(value) ? 0 : (float) value * density;
+  }
+
+  private void textStyles(TextView text, JSONObject props) {
+    String space = one(props, "whiteSpace", "normal", "nowrap", "pre-wrap");
+    String overflow = one(props, "textOverflow", "clip", "ellipsis");
+    if (!(text instanceof EditText)) {
+      boolean single = space.equals("nowrap");
+      text.setMaxLines(single ? 1 : Integer.MAX_VALUE);
+      text.setHorizontallyScrolling(single);
+      text.setEllipsize(single && overflow.equals("ellipsis") ? android.text.TextUtils.TruncateAt.END : null);
+    }
+    text.getPaint().setWordSpacing(length(props, "wordSpacing"));
+    float indent = length(props, "textIndent");
+    if (text instanceof EditText) {
+      Editable editable = ((EditText) text).getText();
+      for (Object old : editable.getSpans(0, editable.length(), android.text.style.LeadingMarginSpan.Standard.class)) editable.removeSpan(old);
+      if (indent != 0) editable.setSpan(new android.text.style.LeadingMarginSpan.Standard((int) indent, 0), 0, editable.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+    } else if (indent != 0) {
+      SpannableStringBuilder indented = new SpannableStringBuilder(text.getText());
+      for (Object old : indented.getSpans(0, indented.length(), android.text.style.LeadingMarginSpan.Standard.class)) indented.removeSpan(old);
+      indented.setSpan(new android.text.style.LeadingMarginSpan.Standard((int) indent, 0), 0, indented.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+      text.setText(indented);
+    }
+    String shadow = props.optString("textShadow", "none").trim();
+    if (shadow.isEmpty() || shadow.equals("none")) {
+      text.setShadowLayer(0, 0, 0, 0);
+      return;
+    }
+    int color = Color.BLACK;
+    java.util.regex.Matcher rgba = java.util.regex.Pattern.compile("rgba?\\(([^)]*)\\)").matcher(shadow);
+    if (rgba.find()) {
+      String[] c = rgba.group(1).split(",");
+      float alpha = c.length > 3 ? Float.parseFloat(c[3].trim()) : 1;
+      color = Color.argb((int) (alpha * 255), Integer.parseInt(c[0].trim()), Integer.parseInt(c[1].trim()), Integer.parseInt(c[2].trim()));
+      shadow = rgba.replaceAll("").trim();
+    }
+    java.util.List<Float> sizes = new java.util.ArrayList<>();
+    for (String word : shadow.split("\\s+")) {
+      if (word.startsWith("#")) color = Skin.parse(word, color);
+      else if (word.matches("-?[0-9.]+(px)?")) sizes.add(Float.parseFloat(word.replace("px", "")) * density);
+      else unsupported("unsupported value textShadow: " + word);
+    }
+    if (sizes.size() < 2) return;
+    float blur = sizes.size() > 2 ? sizes.get(2) : 0;
+    text.setShadowLayer(Math.max(0.01f, blur), sizes.get(0), sizes.get(1), color);
+  }
+
+  private void blend(View view, JSONObject props) {
+    String mode = props.optString("mixBlendMode", "normal");
+    if (mode.isEmpty() || mode.equals("normal")) {
+      if (blended.remove(view)) view.setLayerType(View.LAYER_TYPE_NONE, null);
+      return;
+    }
+    try {
+      android.graphics.Paint paint = new android.graphics.Paint();
+      paint.setBlendMode(android.graphics.BlendMode.valueOf(mode.replace('-', '_').toUpperCase(java.util.Locale.ROOT)));
+      view.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+      blended.add(view);
+    } catch (IllegalArgumentException error) {
+      unsupported("unsupported value mixBlendMode: " + mode);
+    }
+  }
+
   private static String string(byte[] bytes) {
     return new String(bytes, StandardCharsets.UTF_8);
   }
@@ -147,10 +234,21 @@ public class Host {
   }
 
   private void reply(boolean onBackground, int call, String replies) {
-    (onBackground ? background : main).post(() -> {
-      if (handle == 0) reply(onBackground, call, replies);
-      else nativeReply(handle, onBackground, call, replies.getBytes(StandardCharsets.UTF_8));
-    });
+    reply(onBackground, call, replies, 0);
+  }
+
+  private void reply(boolean onBackground, int call, String replies, int attempt) {
+    Handler target = onBackground ? background : main;
+    Runnable task = () -> {
+      if (handle == 0) {
+        if (attempt < 50) reply(onBackground, call, replies, attempt + 1);
+        else android.util.Log.w("rcx", "dropped reply; runtime handle not initialized");
+      } else {
+        nativeReply(handle, onBackground, call, replies.getBytes(StandardCharsets.UTF_8));
+      }
+    };
+    if (attempt == 0) target.post(task);
+    else target.postDelayed(task, 16);
   }
 
   byte[] invoke(boolean onBackground, int call, byte[] module, byte[] method, byte[] args) {
@@ -159,7 +257,13 @@ public class Host {
     String payload = string(args);
     if ("$system".equals(mod) && "openUrl".equals(fn)) {
       main.post(() -> {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(payload));
+        Uri uri = Uri.parse(payload);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https") && !scheme.equals("mailto") && !scheme.equals("tel") && !scheme.equals("sms")) {
+          android.util.Log.w("rcx", "blocked unsupported URL scheme: " + scheme);
+          return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
           context.startActivity(intent);
@@ -196,9 +300,16 @@ public class Host {
   }
 
   private void fire(boolean onBackground, int timer) {
+    fire(onBackground, timer, 0);
+  }
 
-    if (handle == 0) (onBackground ? background : main).post(() -> fire(onBackground, timer));
-    else nativeFire(handle, onBackground, timer);
+  private void fire(boolean onBackground, int timer, int attempt) {
+    if (handle == 0) {
+      if (attempt < 50) (onBackground ? background : main).postDelayed(() -> fire(onBackground, timer, attempt + 1), 16);
+      else android.util.Log.w("rcx", "dropped timer " + timer + "; runtime handle not initialized");
+    } else {
+      nativeFire(handle, onBackground, timer);
+    }
   }
 
   void create(int id, byte[] type) {
@@ -216,8 +327,18 @@ public class Host {
         break;
       case "webview": {
         WebView web = new WebView(context);
-        web.getSettings().setJavaScriptEnabled(true);
+        android.webkit.WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         web.setWebViewClient(new WebViewClient() {
+          @Override
+          public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            String scheme = uri != null && uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
+            return !(scheme.equals("http") || scheme.equals("https") || scheme.equals("about"));
+          }
+
           @Override
           public void onPageFinished(WebView v, String url) {
             emit(id, "load", JSONObject.quote(url == null ? "" : url));
@@ -250,11 +371,7 @@ public class Host {
   }
 
   private void scrolled(int id) {
-
-    if (handle == 0) {
-      main.post(() -> scrolled(id));
-      return;
-    }
+    if (handle == 0) return;
     if (!pendingScrolls.add(id) && scrollFlushScheduled) return;
     if (scrollFlushScheduled) return;
     scrollFlushScheduled = true;
@@ -290,12 +407,20 @@ public class Host {
       try {
         byte[] data;
         if (src.startsWith("data:")) {
-          data = Base64.decode(src.substring(src.indexOf(',') + 1), Base64.DEFAULT);
-        } else {
-          try (InputStream in = new URL(src).openStream()) {
+          int comma = src.indexOf(',');
+          if (comma < 0) return;
+          data = Base64.decode(src.substring(comma + 1), Base64.DEFAULT);
+        } else if (src.startsWith("http://") || src.startsWith("https://")) {
+          java.net.URLConnection conn = new URL(src).openConnection();
+          conn.setConnectTimeout(10000);
+          conn.setReadTimeout(15000);
+          try (InputStream in = conn.getInputStream()) {
             data = in.readAllBytes();
           }
+        } else {
+          return;
         }
+        if (!src.equals(view.getTag())) return;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, options);
@@ -396,10 +521,7 @@ public class Host {
   }
 
   private static int color(JSONObject props, String key, int fallback) {
-    String value = props.optString(key);
-    if (value.length() != 9) return fallback;
-    long rgba = Long.parseLong(value.substring(1), 16);
-    return Color.argb((int) (rgba & 255), (int) (rgba >> 24 & 255), (int) (rgba >> 16 & 255), (int) (rgba >> 8 & 255));
+    return Skin.parse(props.optString(key), fallback);
   }
 
   private void feedback(View view, boolean pressable, float radius) {
@@ -433,58 +555,6 @@ public class Host {
       }
     };
     applying = true;
-    if (!(view instanceof WebView)) {
-      String skinKey = props.optString("backgroundColor") + "|"
-          + props.optString("backgroundImage") + "|"
-          + props.optString("borderRadius") + "|"
-          + props.optString("borderTopLeftRadius") + "|"
-          + props.optString("borderTopRightRadius") + "|"
-          + props.optString("borderBottomRightRadius") + "|"
-          + props.optString("borderBottomLeftRadius") + "|"
-          + props.optString("borderWidth") + "|"
-          + props.optString("borderTopWidth") + "|"
-          + props.optString("borderRightWidth") + "|"
-          + props.optString("borderBottomWidth") + "|"
-          + props.optString("borderLeftWidth") + "|"
-          + props.optString("borderColor") + "|"
-          + props.optString("borderTopColor") + "|"
-          + props.optString("borderRightColor") + "|"
-          + props.optString("borderBottomColor") + "|"
-          + props.optString("borderLeftColor");
-      if (!skinKey.equals(skinKeys.get(id))) {
-        skinKeys.put(id, skinKey);
-        view.setBackground(new Skin(props, density));
-      }
-    }
-    view.setAlpha((float) props.optDouble("opacity", 1));
-    float zIndex = (float) props.optDouble("zIndex", 0);
-    view.setTranslationZ(zIndex * density);
-    boolean clipHidden = "hidden".equals(props.optString("overflow"));
-    if (view instanceof ViewGroup && !(view instanceof ScrollView) && !(view instanceof HorizontalScrollView)) {
-      ((ViewGroup) view).setClipChildren(clipHidden);
-    }
-    Effects.set(view, props.optString("transform"), props.optString("clipPath"), props.optString("maskImage"),
-        clipHidden, (float) props.optDouble("borderRadius", 0),
-        props.optString("transformOrigin"), props.optString("boxShadow"),
-        props.optString("filter"), props.optString("backdropFilter"));
-    view.setVisibility("none".equals(props.optString("display")) ? View.GONE : View.VISIBLE);
-
-    JSONObject a11yState = props.optJSONObject("accessibilityState");
-    boolean disabled = props.optBoolean("disabled", false) || (a11yState != null && a11yState.optBoolean("disabled", false));
-    view.setEnabled(!disabled);
-    boolean pressable = !disabled && props.optBoolean("pressable");
-    view.setOnClickListener(pressable ? v -> emit(id, "press", "null") : null);
-    view.setClickable(pressable || view instanceof EditText || view instanceof WebView);
-    feedback(view, pressable, (float) props.optDouble("borderRadius", 0) * density);
-    view.setOnTouchListener(!pressable ? null : (v, event) -> {
-      int action = event.getActionMasked();
-      if (action == android.view.MotionEvent.ACTION_DOWN) setNodeStateFlag(id, STATE_ACTIVE, true);
-      else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) setNodeStateFlag(id, STATE_ACTIVE, false);
-      return false;
-    });
-    if (view instanceof EditText) view.setOnFocusChangeListener((v, focused) -> setNodeStateFlag(id, STATE_FOCUS, focused));
-    if (props.optBoolean("scrollable")) scrollers.add(id);
-    else scrollers.remove(id);
     if (view instanceof ScrollView || view instanceof HorizontalScrollView) {
       boolean wantsHorizontal = props.optBoolean("horizontal", false);
       boolean isHorizontal = view instanceof HorizontalScrollView;
@@ -513,17 +583,86 @@ public class Host {
           oldParent.addView(nextScroll, idx);
         }
         views.put(id, nextScroll);
+        skinKeys.remove(id);
         view = nextScroll;
       }
     }
 
+    if (!(view instanceof WebView)) {
+      String skinKey = props.optString("backgroundColor") + "|"
+          + props.optString("backgroundImage") + "|"
+          + props.optString("borderRadius") + "|"
+          + props.optString("borderTopLeftRadius") + "|"
+          + props.optString("borderTopRightRadius") + "|"
+          + props.optString("borderBottomRightRadius") + "|"
+          + props.optString("borderBottomLeftRadius") + "|"
+          + props.optString("borderWidth") + "|"
+          + props.optString("borderTopWidth") + "|"
+          + props.optString("borderRightWidth") + "|"
+          + props.optString("borderBottomWidth") + "|"
+          + props.optString("borderLeftWidth") + "|"
+          + props.optString("borderColor") + "|"
+          + props.optString("borderTopColor") + "|"
+          + props.optString("borderRightColor") + "|"
+          + props.optString("borderBottomColor") + "|"
+          + props.optString("borderLeftColor") + "|"
+          + props.optString("borderStyle") + "|"
+          + props.optString("borderTopStyle") + "|"
+          + props.optString("borderRightStyle") + "|"
+          + props.optString("borderBottomStyle") + "|"
+          + props.optString("borderLeftStyle") + "|"
+          + props.optString("outlineWidth") + "|"
+          + props.optString("outlineStyle") + "|"
+          + props.optString("outlineColor") + "|"
+          + props.optString("outlineOffset");
+      if (!skinKey.equals(skinKeys.get(id))) {
+        skinKeys.put(id, skinKey);
+        view.setBackground(new Skin(props, density));
+      }
+    }
+    view.setAlpha((float) props.optDouble("opacity", 1));
+    float zIndex = (float) props.optDouble("zIndex", 0);
+    view.setTranslationZ(zIndex * density);
+    boolean clipHidden = "hidden".equals(props.optString("overflow"));
+    if (view instanceof ViewGroup && !(view instanceof ScrollView) && !(view instanceof HorizontalScrollView)) {
+      ((ViewGroup) view).setClipChildren(clipHidden);
+    }
+    Effects.set(view, props.optString("transform"), props.optString("clipPath"), props.optString("maskImage"),
+        clipHidden, (float) props.optDouble("borderRadius", 0),
+        props.optString("transformOrigin"), props.optString("boxShadow"),
+        props.optString("filter"), props.optString("backdropFilter"));
+    String display = one(props, "display", "flex", "block", "grid", "none");
+    String visibility = one(props, "visibility", "visible", "hidden");
+    one(props, "overflow", "visible", "hidden", "scroll");
+    view.setVisibility(display.equals("none") ? View.GONE : visibility.equals("hidden") ? View.INVISIBLE : View.VISIBLE);
+    boolean rtl = one(props, "direction", "ltr", "rtl").equals("rtl");
+    view.setTextDirection(rtl ? View.TEXT_DIRECTION_RTL : View.TEXT_DIRECTION_LTR);
+    blend(view, props);
+    Box.order(view, props.optInt("order", 0));
+
+    JSONObject a11yState = props.optJSONObject("accessibilityState");
+    boolean disabled = props.optBoolean("disabled", false) || (a11yState != null && a11yState.optBoolean("disabled", false));
+    view.setEnabled(!disabled);
+    boolean pressable = !disabled && props.optBoolean("pressable");
+    view.setOnClickListener(pressable ? v -> emit(id, "press", "null") : null);
+    view.setClickable(pressable || view instanceof EditText || view instanceof WebView);
+    feedback(view, pressable, (float) props.optDouble("borderRadius", 0) * density);
+    view.setOnTouchListener(!pressable ? null : (v, event) -> {
+      int action = event.getActionMasked();
+      if (action == android.view.MotionEvent.ACTION_DOWN) setNodeStateFlag(id, STATE_ACTIVE, true);
+      else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) setNodeStateFlag(id, STATE_ACTIVE, false);
+      return false;
+    });
+    if (view instanceof EditText) view.setOnFocusChangeListener((v, focused) -> setNodeStateFlag(id, STATE_FOCUS, focused));
+    if (props.optBoolean("scrollable")) scrollers.add(id);
+    else scrollers.remove(id);
     if (view instanceof Picture) {
-      ((Picture) view).fit(props.optString("objectFit"));
+      ((Picture) view).fit(one(props, "objectFit", "cover", "contain", "fill"));
       load((Picture) view, props.optString("src"));
     }
     if (view instanceof WebView) {
       WebView web = (WebView) view;
-      web.getSettings().setJavaScriptEnabled(props.optBoolean("javaScriptEnabled", true));
+      web.getSettings().setJavaScriptEnabled(props.optBoolean("javaScriptEnabled", false));
       String html = props.optString("html", "");
       String src = props.optString("src", "");
       String tag = !html.isEmpty() ? "html:" + src + "\0" + html : "src:" + src;
@@ -536,15 +675,11 @@ public class Host {
     if (view instanceof TextView) {
       TextView text = (TextView) view;
       String face = props.optString("fontFamily").split(",")[0].replace("\"", "").trim();
-      double line = props.optDouble("lineHeight", 0);
-      if (line > 0) {
-        double size = props.optDouble("fontSize", 16);
-        float target = (float) ((line < 4 ? line * size : line) * density);
-        text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, (float) size * density);
-        text.setLineSpacing(target - text.getPaint().getFontMetricsInt(null), 1);
-      } else {
-        text.setLineSpacing(0, 1);
-      }
+      int weight = Math.max(1, Math.min(1000, props.optInt("fontWeight", 400)));
+      boolean slant = "italic".equals(props.optString("fontStyle"));
+      Typeface custom = face.isEmpty() ? null : customFonts.get(face);
+      Typeface base = custom != null ? custom : (face.isEmpty() ? Typeface.DEFAULT : Typeface.create(face, Typeface.NORMAL));
+      text.setLetterSpacing(0);
       JSONArray runs = view instanceof EditText ? null : props.optJSONArray("runs");
       if (runs != null && runs.length() > 0) {
         SpannableStringBuilder builder = new SpannableStringBuilder();
@@ -561,18 +696,22 @@ public class Host {
           if (run.has("fontSize")) {
             builder.setSpan(new AbsoluteSizeSpan((int) (run.optDouble("fontSize", 16) * density)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
           }
-          boolean bold = run.optInt("fontWeight", 400) >= 600;
-          boolean italic = "italic".equals(run.optString("fontStyle"));
-          String family = props.optString("fontFamily");
-          if (!family.isEmpty()) builder.setSpan(new android.text.style.TypefaceSpan(family.split(",")[0].replace("\"", "").trim()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-          if (run.has("letterSpacing")) text.setLetterSpacing((float) (run.optDouble("letterSpacing", 0) / run.optDouble("fontSize", 16)));
-          if (bold && italic) {
-            builder.setSpan(new StyleSpan(Typeface.BOLD_ITALIC), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-          } else if (bold) {
-            builder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-          } else if (italic) {
-            builder.setSpan(new StyleSpan(Typeface.ITALIC), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+          int runWeight = Math.max(1, Math.min(1000, run.optInt("fontWeight", weight)));
+          boolean italic = run.has("fontStyle") ? "italic".equals(run.optString("fontStyle")) : slant;
+          if (run.has("letterSpacing")) {
+            final float emSpacing = (float) (run.optDouble("letterSpacing", 0) / Math.max(1.0, run.optDouble("fontSize", props.optDouble("fontSize", 16))));
+            builder.setSpan(new android.text.style.MetricAffectingSpan() {
+              @Override
+              public void updateDrawState(android.text.TextPaint tp) {
+                tp.setLetterSpacing(emSpacing);
+              }
+              @Override
+              public void updateMeasureState(android.text.TextPaint tp) {
+                tp.setLetterSpacing(emSpacing);
+              }
+            }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
           }
+          builder.setSpan(new android.text.style.TypefaceSpan(Typeface.create(base, runWeight, italic)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
           String decoration = run.optString("textDecorationLine");
           if (decoration.contains("underline")) {
             builder.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -592,16 +731,24 @@ public class Host {
       text.setHint(props.optString("placeholder"));
       text.setTextColor(color(props, "color", Color.BLACK));
       text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, (float) props.optDouble("fontSize", 16));
-      Typeface custom = face.isEmpty() ? null : customFonts.get(face);
-      text.setTypeface(custom != null ? custom : (face.isEmpty() ? null : android.graphics.Typeface.create(face, 0)), props.optInt("fontWeight", 400) >= 600 ? 1 : 0);
-      String align = props.optString("textAlign");
-      int horizontal = align.equals("center") ? Gravity.CENTER_HORIZONTAL : align.equals("right") ? Gravity.END : Gravity.START;
+      text.setTypeface(Typeface.create(base, weight, slant));
+      double line = props.optDouble("lineHeight", 0);
+      if (line > 0) {
+        double size = props.optDouble("fontSize", 16);
+        text.setLineHeight((int) Math.round((line < 4 ? line * size : line) * density));
+      } else {
+        text.setLineSpacing(0, 1);
+      }
+      String align = one(props, "textAlign", "left", "start", "center", "right", "end");
+      one(props, "fontStyle", "normal", "italic");
+      int horizontal = align.equals("center") ? Gravity.CENTER_HORIZONTAL : align.equals("right") || align.equals("end") ? Gravity.END : Gravity.START;
       text.setGravity(horizontal | (view instanceof EditText ? Gravity.CENTER_VERTICAL : Gravity.TOP));
+      text.setPadding(inset(props, "Left"), inset(props, "Top"), inset(props, "Right"), inset(props, "Bottom"));
+      textStyles(text, props);
       if (view instanceof EditText) {
         boolean multiline = props.optBoolean("multiline", false);
         text.setSingleLine(!multiline);
-        int pad = (int) (props.optDouble("paddingLeft", 0) * density);
-        text.setPadding(pad, 0, pad, 0);
+        if (multiline) text.setHorizontallyScrolling("nowrap".equals(props.optString("whiteSpace")));
       }
     }
     applyAccessibility(view, props, disabled);
@@ -609,7 +756,10 @@ public class Host {
     JSONArray unhandled = props.getJSONArray("unhandled");
     for (int i = 0; i < unhandled.length(); i++) {
       String key = unhandled.getString(i);
-      if (!read.contains(key)) android.util.Log.d("rcx", "Ignored key on " + view.getClass().getSimpleName() + ": " + key);
+      if (!read.contains(key)) {
+        String message = view.getClass().getSimpleName() + " does not support style " + key;
+        unsupported(message);
+      }
     }
   }
 
@@ -678,12 +828,24 @@ public class Host {
     if (resized && (view instanceof ScrollView || view instanceof HorizontalScrollView)) scrolled(id);
   }
 
+  private int inset(JSONObject props, String side) {
+    double padding = props.optDouble("padding" + side, props.optDouble("padding", 0));
+    double border = props.optDouble("border" + side + "Width", props.optDouble("borderWidth", 0));
+    return (int) Math.round((padding + border) * density);
+  }
+
   float[] measure(int id, float maxWidth) {
     View view = views.get(id);
-    int limit = View.MeasureSpec.makeMeasureSpec((int) (maxWidth * density), View.MeasureSpec.AT_MOST);
+    int horizontal = view.getPaddingLeft() + view.getPaddingRight();
+    int vertical = view.getPaddingTop() + view.getPaddingBottom();
+    int limit = View.MeasureSpec.makeMeasureSpec((int) Math.ceil(maxWidth * density) + horizontal, View.MeasureSpec.AT_MOST);
+    ViewGroup.LayoutParams previous = view.getLayoutParams();
     view.setLayoutParams(new ViewGroup.LayoutParams(-2, -2));
     view.measure(limit, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-    return new float[] {view.getMeasuredWidth() / density, view.getMeasuredHeight() / density};
+    float width = (float) Math.ceil((view.getMeasuredWidth() - horizontal) / density);
+    float height = (float) Math.ceil((view.getMeasuredHeight() - vertical) / density);
+    if (previous != null) view.setLayoutParams(previous);
+    return new float[] {width, height};
   }
 
   private native long nativeStart(byte[] main, byte[] background, float width, float height);

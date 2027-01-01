@@ -12,6 +12,7 @@
 #include <jsi/jsi.h>
 #include <yoga/Yoga.h>
 #include "ssi.hpp"
+#include <unordered_set>
 
 namespace rcx {
 
@@ -134,6 +135,7 @@ struct Node {
   float shrink = 1;
   float basis = -1;
   bool percentBasis = false;
+  int order = 0;
   std::string animation;
   double animationStart = 0;
   bool moving = false;
@@ -177,7 +179,7 @@ class App {
   void create(int id, const std::string& type);
   void style(Node& node, facebook::jsi::Runtime& runtime, facebook::jsi::Object& props);
   void restyle(Node& node);
-  void animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& resolved, const ssi::Viewport& vp);
+  void animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& resolved, const ssi::Viewport& vp, std::unordered_set<std::string>& used);
   void tick();
   bool adjust(Node& node);
   void dressBoxes(Node& host, facebook::jsi::Runtime& runtime);

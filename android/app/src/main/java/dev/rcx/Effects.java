@@ -49,6 +49,12 @@ final class Effects {
   }
 
   static void set(View view, String transform, String clip, String mask, boolean hidden, float radius, String origin, String shadow, String filter, String backdrop) {
+    checkShadow(shadow);
+    if (!mask.isEmpty() && !mask.equals("none") && !mask.startsWith("linear-gradient(")) Host.unsupported("unsupported value maskImage: " + mask);
+    if (!clip.isEmpty() && !clip.equals("none") && calls(clip).isEmpty()) Host.unsupported("unsupported value clipPath: " + clip);
+    for (String[] call : calls(backdrop)) {
+      if (!call[0].equals("blur")) Host.unsupported("unsupported value backdropFilter: " + call[0]);
+    }
     Effects e = all.get(view);
     if (e == null) {
       if (transform.isEmpty() && clip.isEmpty() && mask.isEmpty() && !hidden && shadow.isEmpty() && filter.isEmpty() && backdrop.isEmpty()) return;
@@ -70,6 +76,17 @@ final class Effects {
     e.apply(view);
     view.invalidate();
     if (view.getParent() instanceof View) ((View) view.getParent()).invalidate();
+  }
+
+  private static void checkShadow(String value) {
+    if (value.isEmpty() || value.equals("none")) return;
+    int lengths = 0;
+    boolean valid = true;
+    for (String word : value.replaceAll("rgba?\\([^)]*\\)", " ").trim().split("\\s+")) {
+      if (word.matches("-?[0-9]*\\.?[0-9]+(px)?")) lengths++;
+      else if (!word.isEmpty() && !word.startsWith("#") && !word.equals("inset")) valid = false;
+    }
+    if (!valid || lengths < 2 || lengths > 4) Host.unsupported("unsupported value boxShadow: " + value);
   }
 
   static void refresh() {
@@ -150,6 +167,7 @@ final class Effects {
     e.appliedX = 0;
     e.appliedY = 0;
     e.apply(view);
+    if (backdropCount > 0) refresh();
   }
 
   private void apply(View view) {
@@ -200,6 +218,8 @@ final class Effects {
           0, 0, 1
         });
         matrix.preConcat(step);
+      } else {
+        Host.unsupported("unsupported value transform: " + name);
       }
     }
     view.setRenderEffect(blur > 0 ? gaussian(blur * density, Shader.TileMode.DECAL) : null);
@@ -256,12 +276,14 @@ final class Effects {
     float density = child.getResources().getDisplayMetrics().density;
     int color = 0x66000000;
     int open = shadow.indexOf("rgba(");
+    if (open < 0) open = shadow.indexOf("rgb(");
     if (open >= 0) {
-      String[] c = shadow.substring(open + 5, shadow.indexOf(')', open)).split(",");
-      color = Color.argb(Math.round(number(c[3].trim()) * 255), (int) number(c[0].trim()), (int) number(c[1].trim()), (int) number(c[2].trim()));
-    }
-    for (String word : shadow.split(" ")) {
-      if (word.startsWith("#")) color = Skin.parse(word, color);
+      int close = shadow.indexOf(')', open);
+      if (close > open) color = Skin.parse(shadow.substring(open, close + 1), color);
+    } else {
+      for (String word : shadow.split("\\s+")) {
+        if (word.startsWith("#")) color = Skin.parse(word, color);
+      }
     }
     shadowPaint.setColor(color);
     float blur = words.length > 2 && !words[2].startsWith("#") && !words[2].startsWith("rgb") ? number(words[2]) * density : 0;
@@ -353,6 +375,7 @@ final class Effects {
       }
       path.close();
     } else {
+      Host.unsupported("unsupported value clipPath: " + name);
       return null;
     }
     return path;
@@ -360,8 +383,9 @@ final class Effects {
 
   private Shader gradient(float w, float h) {
     if (!mask.startsWith("linear-gradient(")) return null;
-    List<String> parts = new ArrayList<>();
-    for (String part : mask.substring(16, mask.length() - 1).split(",")) parts.add(part.trim());
+    if (mask.length() < 18 || !mask.endsWith(")")) return null;
+    List<String> parts = Skin.splitTopLevel(mask.substring(16, mask.length() - 1), ',');
+    if (parts.isEmpty()) return null;
     String head = parts.get(0);
     float angle = 180;
     if (head.startsWith("to ")) {
@@ -376,9 +400,20 @@ final class Effects {
     int[] colors = new int[count];
     float[] stops = new float[count];
     for (int i = 0; i < count; i++) {
-      String[] stop = parts.get(i).split("\\s+");
-      colors[i] = alpha(stop[0]) << 24;
-      stops[i] = stop.length > 1 && stop[1].endsWith("%") ? number(stop[1]) / 100 : (float) i / (count - 1);
+      String raw = parts.get(i);
+      String colorToken = raw;
+      String posToken = "";
+      int closeParen = raw.lastIndexOf(')');
+      if (raw.contains("(") && closeParen >= 0) {
+        colorToken = raw.substring(0, closeParen + 1).trim();
+        posToken = raw.substring(closeParen + 1).trim();
+      } else {
+        String[] stop = raw.split("\\s+");
+        colorToken = stop[0];
+        if (stop.length > 1) posToken = stop[1];
+      }
+      colors[i] = Color.alpha(Skin.parse(colorToken, Color.BLACK)) << 24;
+      stops[i] = posToken.endsWith("%") ? number(posToken) / 100 : (float) i / (count - 1);
     }
     float dx = (float) Math.sin(Math.toRadians(angle));
     float dy = (float) -Math.cos(Math.toRadians(angle));
@@ -396,9 +431,24 @@ final class Effects {
 
   private static List<String[]> calls(String text) {
     List<String[]> out = new ArrayList<>();
-    for (String piece : text.split("\\)")) {
-      int open = piece.indexOf('(');
-      if (open > 0) out.add(new String[] {piece.substring(0, open).trim().toLowerCase(), piece.substring(open + 1)});
+    if (text == null || text.isEmpty()) return out;
+    int i = 0;
+    while (i < text.length()) {
+      int open = text.indexOf('(', i);
+      if (open < 0) break;
+      String name = text.substring(i, open).trim().toLowerCase();
+      int depth = 1;
+      int j = open + 1;
+      while (j < text.length() && depth > 0) {
+        char c = text.charAt(j);
+        if (c == '(') depth++;
+        else if (c == ')') depth--;
+        j++;
+      }
+      if (!name.isEmpty() && depth == 0) {
+        out.add(new String[] {name, text.substring(open + 1, j - 1)});
+      }
+      i = j;
     }
     return out;
   }

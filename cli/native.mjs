@@ -1,7 +1,6 @@
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { generateSupportedProps } from './gen-supported-props.mjs'
 import { java } from './generate/java.mjs'
 import { swiftRegistry, swiftSpec } from './generate/swift.mjs'
 import { objcHeader, objcSource } from './generate/objc.mjs'
@@ -20,10 +19,11 @@ async function sources(module, platform, pattern) {
 
 const unique = (modules, pick) => [...new Set(modules.flatMap((m) => pick(m.config) ?? []))]
 
-const xml = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const xml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+const groovyString = (text) => String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 
 export async function androidProject({ framework, out, config, modules }) {
-  await generateSupportedProps()
   const main = path.join(out, 'app/src/main')
   await cp(path.join(framework, 'android/app/src/main'), main, { recursive: true })
   await cp(path.join(framework, 'core'), path.join(out, '../core'), { recursive: true })
@@ -38,7 +38,8 @@ export async function androidProject({ framework, out, config, modules }) {
   }
   for (const [name, text] of Object.entries(java(modules))) await write(path.join(main, 'java/dev/rcx/modules', name), text)
 
-  const permissions = [...new Set(['android.permission.INTERNET', ...unique(modules, (c) => c.android?.permissions)])]
+  const defaultPermissions = config.android?.internet === false ? [] : ['android.permission.INTERNET']
+  const permissions = [...new Set([...defaultPermissions, ...unique(modules, (c) => c.android?.permissions)])]
   await write(
     path.join(main, 'AndroidManifest.xml'),
     `<manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -72,6 +73,13 @@ include ':app'
   )
   await write(path.join(out, 'gradle.properties'), 'android.useAndroidX=true\n')
   const dependencies = unique(modules, (c) => c.android?.dependencies)
+  const minSdk = Number.isInteger(config.android?.minSdk) ? config.android.minSdk : 33
+  const compileSdk = Number.isInteger(config.android?.compileSdk) ? config.android.compileSdk : 35
+  const targetSdk = Number.isInteger(config.android?.targetSdk) ? config.android.targetSdk : compileSdk
+  const abis = Array.isArray(config.android?.abis) && config.android.abis.length
+    ? config.android.abis
+    : ['arm64-v8a', 'armeabi-v7a', 'x86_64']
+  const abiList = abis.map((abi) => `'${groovyString(abi)}'`).join(', ')
   await write(
     path.join(out, 'app/build.gradle'),
     `plugins {
@@ -80,15 +88,15 @@ ${kotlin ? "  id 'org.jetbrains.kotlin.android'\n" : ''}}
 
 android {
   namespace 'dev.rcx'
-  compileSdk 35
+  compileSdk ${compileSdk}
   ndkVersion findProperty('ndkVersion') ?: '28.0.13004108'
   defaultConfig {
-    applicationId '${config.id}'
-    minSdk 33
-    targetSdk 35
+    applicationId '${groovyString(config.id)}'
+    minSdk ${minSdk}
+    targetSdk ${targetSdk}
     versionCode((System.getenv('RCX_VERSION_CODE') ?: '${Number(config.versionCode) || 1}').toInteger())
     versionName '${String(config.version ?? '1.0').replace(/[^\w.+-]/g, '')}'
-    ndk { abiFilters 'arm64-v8a' }
+    ndk { abiFilters ${abiList} }
     externalNativeBuild {
       cmake {
         arguments "-DANDROID_STL=c++_shared", "-DYOGA_DIR=\${findProperty('yogaDir')}", "-DHERMES_DIR=\${findProperty('hermesDir')}", "-DHERMES_LIBS=\${findProperty('hermesLibs')}"
@@ -97,24 +105,40 @@ android {
   }
   signingConfigs {
     debug {
+      def keystore = System.getenv('RCX_DEBUG_KEYSTORE')
+      if (keystore) {
+        storeFile file(keystore)
+        storePassword System.getenv('RCX_DEBUG_KEYSTORE_PASSWORD') ?: System.getenv('RCX_KEYSTORE_PASSWORD')
+        keyAlias System.getenv('RCX_DEBUG_KEY_ALIAS') ?: System.getenv('RCX_KEY_ALIAS')
+        keyPassword System.getenv('RCX_DEBUG_KEY_PASSWORD') ?: System.getenv('RCX_DEBUG_KEYSTORE_PASSWORD') ?: System.getenv('RCX_KEYSTORE_PASSWORD')
+      }
+    }
+    release {
       def keystore = System.getenv('RCX_KEYSTORE')
       if (keystore) {
         storeFile file(keystore)
         storePassword System.getenv('RCX_KEYSTORE_PASSWORD')
         keyAlias System.getenv('RCX_KEY_ALIAS')
-        keyPassword System.getenv('RCX_KEYSTORE_PASSWORD')
+        keyPassword System.getenv('RCX_KEY_PASSWORD') ?: System.getenv('RCX_KEYSTORE_PASSWORD')
       }
+    }
+  }
+  buildTypes {
+    release {
+      if (System.getenv('RCX_KEYSTORE')) {
+        signingConfig signingConfigs.release
+      }
+      minifyEnabled false
     }
   }
   externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
   sourceSets { main { jniLibs.srcDirs += findProperty('hermesLibs') } }
 ${kotlin ? "  compileOptions {\n    sourceCompatibility JavaVersion.VERSION_17\n    targetCompatibility JavaVersion.VERSION_17\n  }\n  kotlinOptions { jvmTarget = '17' }\n" : ''}}
-${dependencies.length ? `\ndependencies {\n${dependencies.map((d) => `  implementation '${d}'`).join('\n')}\n}\n` : ''}`
+${dependencies.length ? `\ndependencies {\n${dependencies.map((d) => `  implementation '${groovyString(d)}'`).join('\n')}\n}\n` : ''}`
   )
 }
 
 export async function iosProject({ framework, out, config, modules }) {
-  await generateSupportedProps()
   await cp(path.join(framework, 'ios/Sources'), path.join(out, 'Sources'), { recursive: true })
   await cp(path.join(framework, 'core'), path.join(out, '../core'), { recursive: true })
   const headers = []
@@ -141,9 +165,10 @@ export async function iosProject({ framework, out, config, modules }) {
 
   const frameworks = unique(modules, (c) => c.ios?.frameworks)
   const usage = Object.assign({}, ...modules.map((m) => m.config.ios?.usage))
+  const deploymentTarget = String(config.ios?.deploymentTarget ?? '16.0')
   const project = {
     name: 'App',
-    options: { deploymentTarget: { iOS: '16.0' } },
+    options: { deploymentTarget: { iOS: deploymentTarget } },
     targets: {
       App: {
         type: 'application',
