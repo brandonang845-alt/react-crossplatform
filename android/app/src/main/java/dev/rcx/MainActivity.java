@@ -2,7 +2,6 @@ package dev.rcx;
 
 import android.app.Activity;
 import android.os.Bundle;
-import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
@@ -13,13 +12,6 @@ public class MainActivity extends Activity {
   public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(code, permissions, results);
     Modules.onPermissions(code, results);
-  }
-
-  @Override
-  public boolean onKeyDown(int code, KeyEvent event) {
-    if (code != KeyEvent.KEYCODE_VOLUME_DOWN || !CrashReport.enabled(this)) return super.onKeyDown(code, event);
-    if (event.getRepeatCount() == 0) CrashReport.show(this);
-    return true;
   }
 
   @Override
@@ -39,6 +31,5 @@ public class MainActivity extends Activity {
     setContentView(safeArea);
     int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
     getWindow().getInsetsController().setSystemBarsAppearance(lightBars, lightBars);
-    CrashReport.showAfterCrash(this);
   }
 }

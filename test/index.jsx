@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useState } from 'react'
 import { render } from 'rcx'
 import './app.css'
 import logo from './logo.png'
@@ -25,14 +25,15 @@ const hint = 'Press Enter or click Add'
 const hint = 'Tap Add'
 </native-only>
 
-function TaskRow({ task, onToggle }) {
+const TaskRow = memo(function TaskRow({ task, onToggle }) {
+  const toggle = useCallback(() => onToggle(task.id), [onToggle, task.id])
   return (
     <view className="row">
-      <checkbox checked={task.done} onChange={onToggle} />
+      <checkbox checked={task.done} onChange={toggle} />
       <text className="label">{task.title}</text>
     </view>
   )
-}
+})
 
 function BatteryStatus() {
   const [status, setStatus] = useState('Battery unknown')
@@ -99,7 +100,9 @@ function Home() {
     setTasks([...tasks, { id: tasks.length + 1, title: draft, done: false }])
     setDraft('')
   }
-  const toggle = (id) => setTasks(tasks.map((t) => (t.id === id ? { ...t, done: !t.done } : t)))
+  const toggle = useCallback((id) => {
+    setTasks((current) => current.map((task) => (task.id === id ? { ...task, done: !task.done } : task)))
+  }, [])
 
   return (
     <view className="screen">
@@ -133,7 +136,7 @@ function Home() {
         className={dim ? 'items dim' : 'items'}
         data={tasks}
         itemHeight={40}
-        renderItem={(t) => <TaskRow task={t} onToggle={() => toggle(t.id)} />}
+        renderItem={(task) => <TaskRow task={task} onToggle={toggle} />}
       />
       <view className="row">
         <switch checked={dim} onChange={setDim} />

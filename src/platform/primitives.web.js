@@ -76,7 +76,7 @@ export const View = ({ className, onPress, onClick, disabled = false, ...raw }) 
   })
 }
 
-export function Scroll({ className, onScroll, horizontal = false, ...raw }) {
+export function Scroll({ className, onScroll, horizontal = false, scrollEventStep, ...raw }) {
   const { props, a11y } = splitProps(raw)
   const ref = useRef(null)
   const latest = useRef(onScroll)

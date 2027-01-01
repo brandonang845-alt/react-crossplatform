@@ -67,7 +67,10 @@ public class Host {
   private final ExecutorService loader = Executors.newFixedThreadPool(3);
   private final Set<Integer> scrollers = new HashSet<>();
   private final Set<Integer> pendingScrolls = new HashSet<>();
+  private final Set<Integer> forcedScrolls = new HashSet<>();
   private boolean scrollFlushScheduled;
+  private final SparseArray<Float> scrollEventSteps = new SparseArray<>();
+  private final SparseArray<Float> lastScrollOffsets = new SparseArray<>();
   private final SparseArray<String> skinKeys = new SparseArray<>();
   private final SparseArray<Integer> nodeStates = new SparseArray<>();
   private final java.util.Map<String, Typeface> customFonts = new java.util.HashMap<>();
@@ -140,6 +143,11 @@ public class Host {
   }
 
   private static final Set<String> loggedUnsupported = java.util.Collections.synchronizedSet(new HashSet<>());
+
+  private static void configureScroll(ViewGroup scroll) {
+    scroll.setClipChildren(true);
+    scroll.setClipToPadding(true);
+  }
 
   static void unsupported(String message) {
     if (loggedUnsupported.add(message)) {
@@ -317,6 +325,7 @@ public class Host {
     switch (string(type)) {
       case "scroll": {
         ScrollView scroll = new ScrollView(context);
+        configureScroll(scroll);
         scroll.addView(new Box(context));
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> scrolled(id));
         view = scroll;
@@ -371,7 +380,12 @@ public class Host {
   }
 
   private void scrolled(int id) {
-    if (handle == 0) return;
+    scrolled(id, false);
+  }
+
+  private void scrolled(int id, boolean force) {
+    if (handle == 0 || !scrollers.contains(id)) return;
+    if (force) forcedScrolls.add(id);
     if (!pendingScrolls.add(id) && scrollFlushScheduled) return;
     if (scrollFlushScheduled) return;
     scrollFlushScheduled = true;
@@ -382,6 +396,7 @@ public class Host {
     scrollFlushScheduled = false;
     if (handle == 0 || pendingScrolls.isEmpty()) {
       pendingScrolls.clear();
+      forcedScrolls.clear();
       return;
     }
     if (Effects.hasBackdrop()) Effects.refresh();
@@ -390,6 +405,13 @@ public class Host {
     for (int id : ids) {
       View view = views.get(id);
       if (view == null || !scrollers.contains(id)) continue;
+      boolean force = forcedScrolls.remove(id);
+      float offset = (view instanceof HorizontalScrollView ? view.getScrollX() : view.getScrollY()) / density;
+      float step = scrollEventSteps.get(id, 0f);
+      Float previousOffset = lastScrollOffsets.get(id);
+      if (!force && step > 0 && previousOffset != null &&
+          Math.floor(offset / step) == Math.floor(previousOffset / step)) continue;
+      lastScrollOffsets.put(id, offset);
       ViewGroup.LayoutParams lp = view.getLayoutParams();
       float width = (view.getWidth() > 0 ? view.getWidth() : (lp != null && lp.width > 0 ? lp.width : 0)) / density;
       float height = (view.getHeight() > 0 ? view.getHeight() : (lp != null && lp.height > 0 ? lp.height : 0)) / density;
@@ -554,6 +576,11 @@ public class Host {
         return super.has(name);
       }
     };
+    float scrollEventStep = (float) props.optDouble("scrollEventStep", 0);
+    Float previousScrollEventStep = scrollEventSteps.get(id);
+    if (scrollEventStep > 0) scrollEventSteps.put(id, scrollEventStep);
+    else scrollEventSteps.remove(id);
+    if (previousScrollEventStep == null || previousScrollEventStep != scrollEventStep) lastScrollOffsets.remove(id);
     applying = true;
     if (view instanceof ScrollView || view instanceof HorizontalScrollView) {
       boolean wantsHorizontal = props.optBoolean("horizontal", false);
@@ -564,13 +591,16 @@ public class Host {
         View childBox = ((ViewGroup) view).getChildAt(0);
         ((ViewGroup) view).removeViewAt(0);
         View nextScroll;
+        lastScrollOffsets.remove(id);
         if (wantsHorizontal) {
           HorizontalScrollView hs = new HorizontalScrollView(context);
+          configureScroll(hs);
           hs.addView(childBox);
           hs.setOnScrollChangeListener((v, x, y, oldX, oldY) -> scrolled(id));
           nextScroll = hs;
         } else {
           ScrollView vs = new ScrollView(context);
+          configureScroll(vs);
           vs.addView(childBox);
           vs.setOnScrollChangeListener((v, x, y, oldX, oldY) -> scrolled(id));
           nextScroll = vs;
@@ -780,6 +810,9 @@ public class Host {
     views.remove(id);
     scrollers.remove(id);
     pendingScrolls.remove(id);
+    forcedScrolls.remove(id);
+    scrollEventSteps.remove(id);
+    lastScrollOffsets.remove(id);
     skinKeys.remove(id);
     nodeStates.remove(id);
   }
@@ -825,7 +858,7 @@ public class Host {
     if (needsLayout) {
       view.requestLayout();
     }
-    if (resized && (view instanceof ScrollView || view instanceof HorizontalScrollView)) scrolled(id);
+    if (resized && (view instanceof ScrollView || view instanceof HorizontalScrollView)) scrolled(id, true);
   }
 
   private int inset(JSONObject props, String side) {

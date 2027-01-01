@@ -41,6 +41,7 @@ export function List({
 }) {
   const [windowState, setWindowState] = useState({ offset: 0, viewport: 800, start: 0, end: -1 })
   const lastRange = useRef({ start: 0, end: -1, viewport: 800 })
+  const scrollEventStep = itemHeight > 0 && !onScroll ? itemHeight : undefined
 
   const computeVariableRange = (nextOffset, nextViewport) => {
     const offsets = new Array(data.length)
@@ -117,7 +118,7 @@ export function List({
     const containerStyle = horizontal ? { display: 'flex', flexDirection: 'row' } : { display: 'flex', flexDirection: 'column' }
     return createElement(
       Scroll,
-      { ...props, horizontal, onScroll: handleScroll },
+      { ...props, horizontal, onScroll: handleScroll, scrollEventStep },
       createElement(
         View,
         { style: containerStyle },
@@ -148,7 +149,7 @@ export function List({
   if (remaining > 0) rows.push(createElement(View, { key: 'after', style: spacer(remaining * itemHeight) }))
   return createElement(
     Scroll,
-    { ...props, horizontal, onScroll: handleScroll },
+    { ...props, horizontal, onScroll: handleScroll, scrollEventStep },
     createElement(View, { style: containerStyle }, rows)
   )
 }

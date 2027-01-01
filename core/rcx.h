@@ -211,6 +211,7 @@ class App {
   float fontScale_ = 1.0f;
   ssi::Viewport currentViewport() const;
   ssi::Stylesheet stylesheet_;
+  std::vector<std::pair<size_t, size_t>> activeSelectors_;
 };
 
 }

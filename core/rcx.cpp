@@ -1020,6 +1020,18 @@ void App::restyleAll() {
   if (root != nodes_.end()) restyleSubtree(*root->second);
 }
 
+static bool usesState(const ssi::SelectorPart& part, uint8_t state) {
+  if (part.requiredState & state) return true;
+  for (const auto& functional : part.functionals) {
+    for (const auto& branch : functional.branches) {
+      for (const auto& nested : branch) {
+        if (usesState(nested, state)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 void App::loadStylesheet(const std::string& css) {
   RcxHostSSI hostSsi;
   size_t prevFonts = stylesheet_.fontFaces.size();
@@ -1031,6 +1043,13 @@ void App::loadStylesheet(const std::string& css) {
           return platform_.fetchStylesheet(url, outCss);
         },
         &hostSsi);
+  }
+  activeSelectors_.clear();
+  for (size_t rule = 0; rule < stylesheet_.rules.size(); ++rule) {
+    const auto& chain = stylesheet_.rules[rule].chain;
+    for (size_t part = 0; part < chain.size(); ++part) {
+      if (usesState(chain[part], ssi::StateActive)) activeSelectors_.emplace_back(rule, part);
+    }
   }
   for (size_t i = prevFonts; i < stylesheet_.fontFaces.size(); ++i) {
     const auto& ff = stylesheet_.fontFaces[i];
@@ -1070,6 +1089,26 @@ void App::setNodeState(int id, uint8_t state) {
   if (it == nodes_.end()) return;
   if (it->second->state == state) return;
   Node& target = *it->second;
+  uint8_t changed = target.state ^ state;
+  if (changed == ssi::StateActive) {
+    bool couldMatchActiveSelector = false;
+    for (const auto& [ruleIndex, partIndex] : activeSelectors_) {
+      const auto& part = stylesheet_.rules[ruleIndex].chain[partIndex];
+      if (!part.tag.empty() && ssi::toLower(target.type) != part.tag) continue;
+      if (!part.id.empty() && target.elementId != part.id) continue;
+      bool classesMatch = std::all_of(part.classes.begin(), part.classes.end(), [&](const std::string& name) {
+        return std::find(target.classes.begin(), target.classes.end(), name) != target.classes.end();
+      });
+      if (classesMatch) {
+        couldMatchActiveSelector = true;
+        break;
+      }
+    }
+    if (!couldMatchActiveSelector) {
+      target.state = state;
+      return;
+    }
+  }
   target.state = state;
   restyleSubtree(target);
   if (target.parent) {
@@ -1600,7 +1639,7 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
       if (val.isString()) node.containerName = val.asString(rt).utf8(rt);
       continue;
     }
-    if (k == "className" || k == "style" || k == "children" || k == "unhandled" ||
+    if (k == "className" || k == "style" || k == "children" || k == "unhandled" || k == "scrollEventStep" ||
         k == "text" || k == "runs" || k == "html") {
       continue;
     }
