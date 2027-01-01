@@ -103,6 +103,7 @@ function Home() {
   const toggle = useCallback((id) => {
     setTasks((current) => current.map((task) => (task.id === id ? { ...task, done: !task.done } : task)))
   }, [])
+  const renderTask = useCallback((task) => <TaskRow task={task} onToggle={toggle} />, [toggle])
 
   return (
     <view className="screen">
@@ -136,7 +137,7 @@ function Home() {
         className={dim ? 'items dim' : 'items'}
         data={tasks}
         itemHeight={40}
-        renderItem={(task) => <TaskRow task={task} onToggle={toggle} />}
+        renderItem={renderTask}
       />
       <view className="row">
         <switch checked={dim} onChange={setDim} />

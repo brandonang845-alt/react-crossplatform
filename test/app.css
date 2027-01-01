@@ -4,7 +4,7 @@
 .title { font-size: 28px; font-weight: bold; color: #111111; }
 .row { display: flex; align-items: center; gap: 8px; }
 .input { flex: 1; padding: 8px; border: 1px solid #cccccc; border-radius: 8px; }
-.items { flex: 1; }
+.items { flex: 1; overflow: hidden; }
 .dim { opacity: 0.5; }
 .logo { width: 32px; height: 32px; border-radius: 8px; }
 .label { color: #111111; }

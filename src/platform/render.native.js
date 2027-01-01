@@ -224,11 +224,12 @@ export function render(App) {
   globalThis.__rcxEvent = (id, name, json) => {
     const props = live.get(id)?.props
     if (!props) return
-    priority = 2
+    const isScroll = name === 'scroll'
+    priority = isScroll ? DefaultEventPriority : 2
     try {
       if (name === 'press' && !props.disabled && !props.accessibilityState?.disabled) {
         press(props)
-      } else if (name === 'scroll') {
+      } else if (isScroll) {
         const payload = safeParseJson(json)
         if (payload !== undefined) props.onScroll?.(payload)
       } else if (name === 'change') {
@@ -240,7 +241,7 @@ export function render(App) {
       }
     } finally {
       priority = NoEventPriority
-      reconciler.flushSyncWork()
+      if (!isScroll) reconciler.flushSyncWork()
     }
   }
   reconciler.updateContainerSync(createElement(App), root, null, null)

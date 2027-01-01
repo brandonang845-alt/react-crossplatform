@@ -131,22 +131,21 @@ export function List({
   const start = data.length === 0 ? 0 : Math.max(0, Math.min(Math.floor(windowState.offset / itemHeight) - overscan, data.length - count))
   const end = start + count
   lastRange.current = { start, end, viewport: windowState.viewport }
+  const total = data.length * itemHeight
   const containerStyle = horizontal
-    ? { display: 'flex', flexDirection: 'row', height: '100%' }
-    : { display: 'flex', flexDirection: 'column', width: '100%' }
-  const spacer = (size) => horizontal
-    ? { width: size, height: '100%', flexShrink: 0 }
-    : { height: size, width: '100%', flexShrink: 0 }
-  const rowStyle = horizontal
-    ? { width: itemHeight, height: '100%', flexShrink: 0 }
-    : { height: itemHeight, width: '100%', flexShrink: 0 }
+    ? { position: 'relative', width: total, height: '100%' }
+    : { position: 'relative', height: total, width: '100%' }
   const rows = []
-  for (let index = start; index < end; index++) {
-    rows.push(createElement(View, { key: index, style: rowStyle }, renderItem(data[index], index)))
+  if (count > 0) {
+    const baseSlot = start % count
+    for (let slot = 0; slot < count; slot++) {
+      const index = start + ((slot - baseSlot + count) % count)
+      const posStyle = horizontal
+        ? { position: 'absolute', left: index * itemHeight, top: 0, bottom: 0, width: itemHeight }
+        : { position: 'absolute', top: index * itemHeight, left: 0, right: 0, height: itemHeight }
+      rows.push(createElement(View, { key: slot, style: posStyle }, renderItem(data[index], index)))
+    }
   }
-  if (start > 0) rows.unshift(createElement(View, { key: 'before', style: spacer(start * itemHeight) }))
-  const remaining = data.length - end
-  if (remaining > 0) rows.push(createElement(View, { key: 'after', style: spacer(remaining * itemHeight) }))
   return createElement(
     Scroll,
     { ...props, horizontal, onScroll: handleScroll, scrollEventStep },

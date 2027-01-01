@@ -147,6 +147,7 @@ public class Host {
   private static void configureScroll(ViewGroup scroll) {
     scroll.setClipChildren(true);
     scroll.setClipToPadding(true);
+    scroll.setClipToOutline(true);
   }
 
   static void unsupported(String message) {
@@ -326,7 +327,10 @@ public class Host {
       case "scroll": {
         ScrollView scroll = new ScrollView(context);
         configureScroll(scroll);
-        scroll.addView(new Box(context));
+        Box inner = new Box(context);
+        inner.setClipChildren(true);
+        inner.setClipToPadding(true);
+        scroll.addView(inner);
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> scrolled(id));
         view = scroll;
         break;
@@ -589,6 +593,10 @@ public class Host {
         ViewGroup oldParent = (ViewGroup) view.getParent();
         int idx = oldParent != null ? oldParent.indexOfChild(view) : -1;
         View childBox = ((ViewGroup) view).getChildAt(0);
+        if (childBox instanceof ViewGroup) {
+          ((ViewGroup) childBox).setClipChildren(true);
+          ((ViewGroup) childBox).setClipToPadding(true);
+        }
         ((ViewGroup) view).removeViewAt(0);
         View nextScroll;
         lastScrollOffsets.remove(id);
@@ -650,9 +658,10 @@ public class Host {
         view.setBackground(new Skin(props, density));
       }
     }
-    view.setAlpha((float) props.optDouble("opacity", 1));
-    float zIndex = (float) props.optDouble("zIndex", 0);
-    view.setTranslationZ(zIndex * density);
+    float nextAlpha = (float) props.optDouble("opacity", 1);
+    if (view.getAlpha() != nextAlpha) view.setAlpha(nextAlpha);
+    float nextZ = (float) props.optDouble("zIndex", 0) * density;
+    if (view.getTranslationZ() != nextZ) view.setTranslationZ(nextZ);
     boolean clipHidden = "hidden".equals(props.optString("overflow"));
     if (view instanceof ViewGroup && !(view instanceof ScrollView) && !(view instanceof HorizontalScrollView)) {
       ((ViewGroup) view).setClipChildren(clipHidden);
