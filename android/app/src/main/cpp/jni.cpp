@@ -178,9 +178,29 @@ static rcx::Value fromJava(JNIEnv* e, jobject value) {
 }
 
 struct Android : rcx::Platform {
-  jobject host;
+  jobject host = nullptr;
+  jmethodID midPost = nullptr;
+  jmethodID midDelay = nullptr;
+  jmethodID midCreate = nullptr;
+  jmethodID midUpdate = nullptr;
+  jmethodID midInsert = nullptr;
+  jmethodID midRemove = nullptr;
+  jmethodID midFrame = nullptr;
+  jmethodID midMeasure = nullptr;
   std::unique_ptr<rcx::App> app;
 
+  void initMethods(JNIEnv* e) {
+    jclass type = e->GetObjectClass(host);
+    midPost = e->GetMethodID(type, "post", "(ZJ)V");
+    midDelay = e->GetMethodID(type, "delay", "(ZID)V");
+    midCreate = e->GetMethodID(type, "create", "(I[B)V");
+    midUpdate = e->GetMethodID(type, "update", "(I[B)V");
+    midInsert = e->GetMethodID(type, "insert", "(III)V");
+    midRemove = e->GetMethodID(type, "remove", "(I)V");
+    midFrame = e->GetMethodID(type, "frame", "(IFFFFFF)V");
+    midMeasure = e->GetMethodID(type, "measure", "(IF)[F");
+    e->DeleteLocalRef(type);
+  }
   jmethodID method(const char* name, const char* signature) {
     JNIEnv* e = env();
     jclass type = e->GetObjectClass(host);
@@ -195,26 +215,26 @@ struct Android : rcx::Platform {
   }
   void post(bool background, std::function<void()> task) {
     auto* boxed = new std::function<void()>(std::move(task));
-    env()->CallVoidMethod(host, method("post", "(ZJ)V"), background, reinterpret_cast<jlong>(boxed));
+    env()->CallVoidMethod(host, midPost, background, reinterpret_cast<jlong>(boxed));
   }
-  void text(const char* name, int id, const std::string& value) {
+  void text(jmethodID mid, int id, const std::string& value) {
     jbyteArray data = bytes(value);
-    env()->CallVoidMethod(host, method(name, "(I[B)V"), id, data);
+    env()->CallVoidMethod(host, mid, id, data);
     env()->DeleteLocalRef(data);
   }
 
   void postMain(std::function<void()> task) override { post(false, std::move(task)); }
   void postBackground(std::function<void()> task) override { post(true, std::move(task)); }
-  void delay(bool background, int timer, double ms) override { env()->CallVoidMethod(host, method("delay", "(ZID)V"), background, timer, ms); }
-  void create(int id, const std::string& type) override { text("create", id, type); }
-  void update(int id, const std::string& props) override { text("update", id, props); }
-  void insert(int parent, int child, int index) override { env()->CallVoidMethod(host, method("insert", "(III)V"), parent, child, index); }
-  void remove(int id) override { env()->CallVoidMethod(host, method("remove", "(I)V"), id); }
+  void delay(bool background, int timer, double ms) override { env()->CallVoidMethod(host, midDelay, background, timer, ms); }
+  void create(int id, const std::string& type) override { text(midCreate, id, type); }
+  void update(int id, const std::string& props) override { text(midUpdate, id, props); }
+  void insert(int parent, int child, int index) override { env()->CallVoidMethod(host, midInsert, parent, child, index); }
+  void remove(int id) override { env()->CallVoidMethod(host, midRemove, id); }
   void frame(int id, float x, float y, float w, float h, float contentWidth, float contentHeight) override {
-    env()->CallVoidMethod(host, method("frame", "(IFFFFFF)V"), id, x, y, w, h, contentWidth, contentHeight);
+    env()->CallVoidMethod(host, midFrame, id, x, y, w, h, contentWidth, contentHeight);
   }
   rcx::Size measure(int id, float maxWidth) override {
-    auto result = static_cast<jfloatArray>(env()->CallObjectMethod(host, method("measure", "(IF)[F"), id, maxWidth));
+    auto result = static_cast<jfloatArray>(env()->CallObjectMethod(host, midMeasure, id, maxWidth));
     float size[2];
     env()->GetFloatArrayRegion(result, 0, 2, size);
     env()->DeleteLocalRef(result);
@@ -301,6 +321,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* machine, void*) {
 JNIEXPORT jlong JNICALL Java_dev_rcx_Host_nativeStart(JNIEnv* e, jobject self, jbyteArray main, jbyteArray background, jfloat w, jfloat h) {
   auto* android = new Android();
   android->host = e->NewGlobalRef(self);
+  android->initMethods(e);
   android->app = std::make_unique<rcx::App>(*android);
   android->app->start(utf8(e, main), utf8(e, background), w, h);
   return reinterpret_cast<jlong>(android);

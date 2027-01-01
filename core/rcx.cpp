@@ -1047,7 +1047,12 @@ void App::loadStylesheet(const std::string& css) {
         &hostSsi);
   }
   activeSelectors_.clear();
+  hasPseudoRules_ = false;
   for (size_t rule = 0; rule < stylesheet_.rules.size(); ++rule) {
+    if (stylesheet_.rules[rule].pseudo == ssi::PseudoElement::Before ||
+        stylesheet_.rules[rule].pseudo == ssi::PseudoElement::After) {
+      hasPseudoRules_ = true;
+    }
     const auto& chain = stylesheet_.rules[rule].chain;
     for (size_t part = 0; part < chain.size(); ++part) {
       if (usesState(chain[part], ssi::StateActive)) activeSelectors_.emplace_back(rule, part);
@@ -1633,16 +1638,22 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
     auto idVal = props.getProperty(rt, "id");
     if (idVal.isString()) node.elementId = idVal.asString(rt).utf8(rt);
   }
+  std::unordered_set<std::string> styled;
+  auto inlined = props.getProperty(rt, "styled");
+  if (inlined.isObject()) {
+    auto list = inlined.asObject(rt).asArray(rt);
+    for (size_t i = 0; i < list.size(rt); i++) styled.insert(list.getValueAtIndex(rt, i).asString(rt).utf8(rt));
+  }
   node.attributes.clear();
   node.containerName.clear();
   for (const auto& k : inlineKeys) {
+    if (k == "className" || k == "style" || k == "styled" || k == "children" || k == "unhandled" ||
+        k == "scrollEventStep" || k == "text" || k == "runs" || k == "html" || styled.count(k)) {
+      continue;
+    }
     auto val = props.getProperty(rt, k.c_str());
     if (k == "containerName" || k == "container-name") {
       if (val.isString()) node.containerName = val.asString(rt).utf8(rt);
-      continue;
-    }
-    if (k == "className" || k == "style" || k == "children" || k == "unhandled" || k == "scrollEventStep" ||
-        k == "text" || k == "runs" || k == "html") {
       continue;
     }
     if (val.isString()) node.attributes[ssi::toLower(k)] = val.asString(rt).utf8(rt);
@@ -1670,16 +1681,12 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
 
   std::vector<std::string> rest;
   std::unordered_set<std::string> used{"containerName", "containerType"};
-  std::unordered_set<std::string> styled;
   if (node.pseudo != ssi::PseudoElement::None) used.insert("content");
-  auto inlined = props.getProperty(rt, "styled");
-  if (inlined.isObject()) {
-    auto list = inlined.asObject(rt).asArray(rt);
-    for (size_t i = 0; i < list.size(rt); i++) styled.insert(list.getValueAtIndex(rt, i).asString(rt).utf8(rt));
-  }
+  std::deque<ssi::ElementInfo> lineageArena;
+  const ssi::ElementInfo* reusableTargetInfo = nullptr;
   if (!stylesheet_.rules.empty()) {
-    std::deque<ssi::ElementInfo> arena;
-    const ssi::ElementInfo* targetInfo = buildLineage(node.pseudo == ssi::PseudoElement::None || !node.parent ? node : *node.parent, arena, stylesheet_.hasRelationalSelectors);
+    const ssi::ElementInfo* targetInfo = buildLineage(node.pseudo == ssi::PseudoElement::None || !node.parent ? node : *node.parent, lineageArena, stylesheet_.hasRelationalSelectors);
+    if (node.pseudo == ssi::PseudoElement::None) reusableTargetInfo = targetInfo;
 
     ssi::Viewport vp = currentViewport();
     RcxHostSSI hostSsi;
@@ -1810,15 +1817,13 @@ void App::style(Node& node, jsi::Runtime& rt, jsi::Object& props) {
   jsi::Array unhandled(rt, rest.size());
   for (size_t i = 0; i < rest.size(); i++) unhandled.setValueAtIndex(rt, i, jsi::String::createFromUtf8(rt, rest[i]));
   props.setProperty(rt, "unhandled", unhandled);
-  if (node.type == "view" && node.id > 0) dressBoxes(node, rt);
+  if (node.type == "view" && node.id > 0 && hasPseudoRules_) dressBoxes(node, rt, reusableTargetInfo);
 }
 
-void App::dressBoxes(Node& host, jsi::Runtime& rt) {
-  bool used = std::any_of(stylesheet_.rules.begin(), stylesheet_.rules.end(), [](const auto& rule) {
-    return rule.pseudo == ssi::PseudoElement::Before || rule.pseudo == ssi::PseudoElement::After;
-  });
+void App::dressBoxes(Node& host, jsi::Runtime& rt, const ssi::ElementInfo* existingInfo) {
+  if (!hasPseudoRules_) return;
   std::deque<ssi::ElementInfo> arena;
-  const ssi::ElementInfo* info = used ? buildLineage(host, arena) : nullptr;
+  const ssi::ElementInfo* info = existingInfo ? existingInfo : buildLineage(host, arena);
   ssi::Viewport vp = currentViewport();
   for (auto which : {ssi::PseudoElement::Before, ssi::PseudoElement::After}) {
     bool first = which == ssi::PseudoElement::Before;

@@ -182,7 +182,7 @@ class App {
   void animate(Node& node, std::unordered_map<std::string, ssi::CssValue>& resolved, const ssi::Viewport& vp, std::unordered_set<std::string>& used);
   void tick();
   bool adjust(Node& node);
-  void dressBoxes(Node& host, facebook::jsi::Runtime& runtime);
+  void dressBoxes(Node& host, facebook::jsi::Runtime& runtime, const ssi::ElementInfo* info = nullptr);
   void dressPseudo(Node& node, facebook::jsi::Runtime& runtime, facebook::jsi::Object& props);
   bool ticking_ = false;
   void restyleSubtree(Node& node);
@@ -212,6 +212,7 @@ class App {
   ssi::Viewport currentViewport() const;
   ssi::Stylesheet stylesheet_;
   std::vector<std::pair<size_t, size_t>> activeSelectors_;
+  bool hasPseudoRules_ = false;
 };
 
 }
