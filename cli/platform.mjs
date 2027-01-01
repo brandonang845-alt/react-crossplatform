@@ -6,13 +6,12 @@ export function platformBlocks(target) {
     name: 'platform-blocks',
     transform(code, id) {
       if (!/\.[jt]sx?$/.test(id) || id.includes('node_modules')) return
-      const hasSsrImport = /^\s*<ssr-import>\s*$/m.test(code)
       const keep = (side, kind) =>
         platform === 'native'
           ? side === 'native'
           : platform === 'web'
             ? side === 'web'
-            : side === 'ssr' || (side === 'web' && !(kind === 'import' && hasSsrImport))
+            : side === 'web' || (side === 'ssr' && kind === 'only')
       let open = null
       const lines = code.split('\n').map((line, index) => {
         const match = tag.exec(line)

@@ -12,14 +12,11 @@ import { CssTest } from './CssTest'
 import { Routes, Route, useNavigate } from 'react-router'
 
 <web-import>
-import { HashRouter as Router } from 'react-router'
+import { MemoryRouter as Router } from 'react-router'
 </web-import>
 <native-import>
 import { MemoryRouter as Router } from 'react-router'
 </native-import>
-<ssr-import>
-import { MemoryRouter as Router } from 'react-router'
-</ssr-import>
 
 <web-only>
 const hint = 'Press Enter or click Add'

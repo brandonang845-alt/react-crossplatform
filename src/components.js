@@ -128,24 +128,27 @@ export function List({
 
   const count = Math.min(data.length, Math.ceil(windowState.viewport / itemHeight) + overscan * 2)
   const start = data.length === 0 ? 0 : Math.max(0, Math.min(Math.floor(windowState.offset / itemHeight) - overscan, data.length - count))
-  lastRange.current = { start, end: start + count, viewport: windowState.viewport }
-  const rows = []
-  for (let index = start; index < start + count; index++) rows[index % count] = index
+  const end = start + count
+  lastRange.current = { start, end, viewport: windowState.viewport }
   const containerStyle = horizontal
-    ? { position: 'relative', width: data.length * itemHeight, height: '100%' }
-    : { position: 'relative', height: data.length * itemHeight, width: '100%' }
+    ? { display: 'flex', flexDirection: 'row', height: '100%' }
+    : { display: 'flex', flexDirection: 'column', width: '100%' }
+  const spacer = (size) => horizontal
+    ? { width: size, height: '100%', flexShrink: 0 }
+    : { height: size, width: '100%', flexShrink: 0 }
+  const rowStyle = horizontal
+    ? { width: itemHeight, height: '100%', flexShrink: 0 }
+    : { height: itemHeight, width: '100%', flexShrink: 0 }
+  const rows = []
+  for (let index = start; index < end; index++) {
+    rows.push(createElement(View, { key: index, style: rowStyle }, renderItem(data[index], index)))
+  }
+  if (start > 0) rows.unshift(createElement(View, { key: 'before', style: spacer(start * itemHeight) }))
+  const remaining = data.length - end
+  if (remaining > 0) rows.push(createElement(View, { key: 'after', style: spacer(remaining * itemHeight) }))
   return createElement(
     Scroll,
     { ...props, horizontal, onScroll: handleScroll },
-    createElement(
-      View,
-      { style: containerStyle },
-      rows.map((index, slot) => {
-        const posStyle = horizontal
-          ? { position: 'absolute', left: index * itemHeight, top: 0, bottom: 0, width: itemHeight }
-          : { position: 'absolute', top: index * itemHeight, left: 0, right: 0, height: itemHeight }
-        return createElement(View, { key: slot, style: posStyle }, renderItem(data[index], index))
-      })
-    )
+    createElement(View, { style: containerStyle }, rows)
   )
 }
